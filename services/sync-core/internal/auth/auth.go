@@ -77,6 +77,37 @@ func NewVerifier(secret, issuer, audience, legacyAudience string) *Verifier {
 // ErrInvalidToken, igual que un iss o una firma incorrectos.
 var errAudience = errors.New("audiencia no aceptada")
 
+// errMissingSub: el token no identifica a nadie.
+var errMissingSub = errors.New("sub vacío")
+
+// Reason resume por qué Verify rechazó un token, para registrarlo sin exponer
+// el token: audience, expired, signature, issuer, malformed, missing_claim,
+// room_mismatch, unknown_role o invalid. Devuelve "" si err es nil.
+func Reason(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, errAudience):
+		return "audience"
+	case errors.Is(err, ErrTokenExpired), errors.Is(err, jwt.ErrTokenExpired):
+		return "expired"
+	case errors.Is(err, ErrRoomMismatch):
+		return "room_mismatch"
+	case errors.Is(err, ErrUnknownRole):
+		return "unknown_role"
+	case errors.Is(err, jwt.ErrTokenSignatureInvalid), errors.Is(err, jwt.ErrTokenUnverifiable):
+		return "signature"
+	case errors.Is(err, jwt.ErrTokenInvalidIssuer):
+		return "issuer"
+	case errors.Is(err, jwt.ErrTokenRequiredClaimMissing), errors.Is(err, errMissingSub):
+		return "missing_claim"
+	case errors.Is(err, jwt.ErrTokenMalformed):
+		return "malformed"
+	default:
+		return "invalid"
+	}
+}
+
 // acceptsAudience indica si la audiencia del token es una de las aceptadas.
 // RFC 7519 §4.1.3 admite string o lista, pero ADR 0030 descartó los tickets
 // con varias audiencias (un ticket robado abriría varios servicios) e
@@ -102,10 +133,10 @@ func (v *Verifier) Verify(token, roomID string) (Claims, error) {
 		}
 	}
 	if err != nil {
-		return Claims{}, fmt.Errorf("%w: %v", ErrInvalidToken, err)
+		return Claims{}, fmt.Errorf("%w: %w", ErrInvalidToken, err)
 	}
 	if tc.Subject == "" {
-		return Claims{}, fmt.Errorf("%w: sub vacío", ErrInvalidToken)
+		return Claims{}, fmt.Errorf("%w: %w", ErrInvalidToken, errMissingSub)
 	}
 	if tc.RoomID != roomID {
 		return Claims{}, ErrRoomMismatch

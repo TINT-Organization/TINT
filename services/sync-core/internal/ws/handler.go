@@ -91,12 +91,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	claims, err := h.verifier.Verify(token, roomID)
 	switch {
 	case errors.Is(err, auth.ErrTokenExpired):
+		logRejected(roomID, auth.Reason(err), int(StatusTokenExpired))
 		h.rejectAfterUpgrade(w, r, StatusTokenExpired, "token expirado")
 		return
 	case errors.Is(err, auth.ErrRoomMismatch):
+		logRejected(roomID, auth.Reason(err), http.StatusForbidden)
 		http.Error(w, "token de otra sala", http.StatusForbidden)
 		return
 	case err != nil:
+		logRejected(roomID, auth.Reason(err), http.StatusUnauthorized)
 		http.Error(w, "token inválido", http.StatusUnauthorized)
 		return
 	}
@@ -115,6 +118,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no se pudo validar el token", http.StatusServiceUnavailable)
 		return
 	case revoked:
+		logRejected(roomID, "revoked", int(StatusRevoked))
 		h.rejectAfterUpgrade(w, r, StatusRevoked, "token revocado")
 		return
 	case closed:
@@ -156,6 +160,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // "tint.sync.json") se usa JSON.
 func (h *Handler) accept(w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
 	return websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: h.origins, Subprotocols: codec.Subprotocols})
+}
+
+// logRejected deja constancia de un token rechazado en el handshake (401, 403
+// o cierre terminal 4001/4003) para poder detectar tickets ajenos, caducados o
+// revocados. Solo registra el motivo, el status y la sala: nunca el token ni
+// la URL, que lo lleva en la query.
+func logRejected(roomID, reason string, status int) {
+	slog.Warn("ws: token rechazado", "reason", reason, "status", status, "room_id", roomID)
 }
 
 // rejectAfterUpgrade abre el socket (si el origen está permitido) solo para

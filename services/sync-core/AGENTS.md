@@ -74,6 +74,8 @@ Tokens HS256 firmados por identity-api con `JWT_SECRET`, `iss=tint-identity`, `e
 
 Los casos terminales hacen upgrade porque el navegador no ve el status HTTP de un handshake rechazado (solo un cierre `1006`), y un cliente que reconecta ante `1006` lo haría para siempre.
 
+Cada token rechazado (`401`, `403`, `4001`, `4003`) deja una línea `warn` `ws: token rechazado` con `reason` (`audience`, `expired`, `signature`, `issuer`, `malformed`, `missing_claim`, `room_mismatch`, `unknown_role`, `revoked` o `invalid`), `status` y `room_id`; **nunca** el token ni la URL.
+
 **Códigos de cierre terminales** (el cliente **no** debe reconectar con el mismo token):
 
 | Código | Motivo | Qué hace el cliente |
