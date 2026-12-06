@@ -1,5 +1,14 @@
 # Despliegue público: se combina con docker-compose.yml.
-# El gateway conserva 80/443; web, API y canales solo quedan disponibles en la red Compose.
+# Solo nginx (reverse-proxy) publica 80/443 (ADR 0031); web, gateway, API y canales solo quedan
+# disponibles en las redes de Compose.
+# Segmentación de red (escenario 3, ADR 0027): las bases de datos no publican puertos y la red
+# `data` queda aislada (`internal: true`: sus contenedores no tienen salida a Internet).
+# Excepciones documentadas: el UDP de stream-core (medios WebRTC) y coturn (red del host). MinIO ya
+# no publica 9000: los vídeos salen por https://<host>/tint-media/* a través de nginx (escenario 1).
+networks:
+  data:
+    internal: true
+
 services:
   web:
     ports: !reset []
@@ -26,6 +35,25 @@ services:
 
   voice-core:
     ports: !reset []
+
+  postgres:
+    ports: !reset []
+
+  redis:
+    ports: !reset []
+
+  mongodb:
+    ports: !reset []
+
+  # Escenario 1 (ADR 0031): ni la API ni la consola de MinIO se publican; las URLs firmadas
+  # apuntan a https://<host>/tint-media/* y nginx las pasa a MinIO por la red media.
+  minio:
+    ports: !reset []
+
+  # Solo el puerto UDP de medios; la señalización WHIP/WHEP entra por el gateway.
+  stream-core:
+    ports: !override
+      - "${STREAM_UDP_PORT:-8087}:${STREAM_UDP_PORT:-8087}/udp"
 
   # ADR 0024: el Firebase Auth Emulator (tokens sin firma) es solo de desarrollo. Con un
   # perfil que nadie activa, `up` no lo arranca y `config` no lo incluye.

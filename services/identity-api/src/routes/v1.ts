@@ -1,4 +1,5 @@
-import { Router, type Response } from 'express';
+import { Router, type Request, type RequestHandler, type Response } from 'express';
+import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { logger } from '../logging.js';
@@ -7,13 +8,26 @@ import { requireAuthHost } from '../middlewares/auth.js';
 import { centralTokenCheck } from '../middlewares/centralAuth.js';
 import { requireRoomOwner } from '../middlewares/requireRoomOwner.js';
 import { upsertByProvider, findById as findUserById } from '../modules/users/users.repo.js';
-import { requireRoomHostOrGuest } from '../middlewares/guestAuth.js';
+import { requireRoomGuest, requireRoomHostOrGuest } from '../middlewares/guestAuth.js';
 import { requireActiveRoom, requireReadableRoom, inactiveRoomError } from '../middlewares/activeRoom.js';
 import { createRoomWithInvitation } from '../modules/rooms/rooms.create.js';
 import { listByHost, findById, softRemoveById, updateTitle, setMedia } from '../modules/rooms/rooms.repo.js';
 import { create as createInvitation, findByCode, setRevoked, listByRoom, listLatestActiveByRooms } from '../modules/invitations/invitations.repo.js';
-import { issueGuestToken, generateHostTicket } from '../modules/auth/auth.service.js';
+import {
+  issueGuestToken,
+  generateHostTicket,
+  issueHostServiceTicket,
+  issueGuestServiceTicket,
+} from '../modules/auth/auth.service.js';
+import {
+  GUEST_TICKET_SERVICES,
+  isTicketService,
+  legacyAudienceOr,
+  serviceAudience,
+  type TicketService,
+} from '../modules/auth/audiences.js';
 import { publishAnalyticsEvent } from '../modules/analytics/analytics.events.js';
+import { auditDenied, auditHostAction, publishAuditEvent } from '../modules/audit/audit.events.js';
 import { getMediaSigner } from '../modules/media/media.signer.js';
 import { getMediaStore } from '../modules/media/media.store.js';
 import { enqueueMediaUpload } from '../modules/media/media.queue.js';
@@ -88,6 +102,7 @@ router.post('/events/start', requireAuthHost, validate(startEventSchema), async 
       defaultEventStartDeps(),
     );
     res.json(result);
+    void auditHostAction(req.user, 'room.create', result.room.id);
   } catch (error) {
     if (error instanceof EventStartError) {
       logger.error('event-start: fallo al iniciar un servicio', {
@@ -120,6 +135,7 @@ router.post('/rooms', requireAuthHost, validate(createRoomSchema), async (req, r
     },
   });
   void publishAnalyticsEvent('room_created', { room_id: room.id, user_id: req.user!.providerSub });
+  void auditHostAction(req.user, 'room.create', room.id);
 });
 
 router.get('/rooms', requireAuthHost, async (req, res) => {
@@ -177,6 +193,7 @@ router.patch('/rooms/:id', requireAuthHost, requireRoomOwner, validate(updateRoo
   }
   const updated = await updateTitle(roomId, req.body.title);
   res.json({ room: updated });
+  void auditHostAction(req.user, 'room.update', roomId);
 });
 
 /**
@@ -226,6 +243,7 @@ router.delete('/rooms/:id', requireAuthHost, requireRoomOwner, async (req, res) 
   res.json({ success: true, room: removed });
   // Solo el primer borrado: el reintento (status === 'deleted') no vuelve a cerrar la sala.
   void publishAnalyticsEvent('room_closed', { room_id: roomId, user_id: req.user!.providerSub, reason: 'deleted' });
+  void auditHostAction(req.user, 'room.delete', roomId);
 });
 
 function sendCloseResult(res: Response, result: CloseResult) {
@@ -235,7 +253,9 @@ function sendCloseResult(res: Response, result: CloseResult) {
 
 // Fin de una sala live por el host (HU-LIVE-05, ADR 0019). Una sala watch se borra con DELETE.
 router.post('/rooms/:id/end', requireAuthHost, requireRoomOwner, async (req, res) => {
-  sendCloseResult(res, await closeLiveRoom(getRoomId(req), 'host_ended', req.user!.providerSub));
+  const result = await closeLiveRoom(getRoomId(req), 'host_ended', req.user!.providerSub);
+  sendCloseResult(res, result);
+  if (result.ok) void auditHostAction(req.user, 'room.end', result.body.room_id);
 });
 
 // Una sala deshabilitada no se reactiva: la UI ofrece crear un evento nuevo (HU-LIVE-09 AC4).
@@ -249,7 +269,10 @@ const internalDisableSchema = z
   .object({ reason: z.literal('grace_expired').default('grace_expired') })
   .default({ reason: 'grace_expired' });
 router.post('/internal/rooms/:id/disable', requireInternalToken, validate(internalDisableSchema), async (req, res) => {
-  sendCloseResult(res, await closeLiveRoom(getRoomId(req), req.body.reason));
+  const result = await closeLiveRoom(getRoomId(req), req.body.reason);
+  sendCloseResult(res, result);
+  // Lo pide stream-core, no un usuario: sin actor_id.
+  if (result.ok) void publishAuditEvent({ action: 'room.disable', outcome: 'ok', actorRole: 'service', roomId: result.body.room_id });
 });
 
 const createInvitationSchema = z.object({
@@ -281,6 +304,7 @@ router.post('/rooms/:id/invitations', requireAuthHost, requireRoomOwner, validat
     expiresAt: invitation.expiresAt,
     link: `/invite/${invitation.code}`,
   });
+  void auditHostAction(req.user, 'invitation.create', roomId);
 });
 
 /**
@@ -301,10 +325,12 @@ router.post('/rooms/:id/sync-ticket', requireAuthHost, requireRoomOwner, require
   const rawId = req.params.id;
   const roomId = Array.isArray(rawId) ? rawId[0] : rawId;
   const user = req.user!;
+  // Transición de ADR 0030: audiencia legada mientras la web vieja use este ticket en todos los servicios.
   const { token, expiresAt } = generateHostTicket({
     userId: user.id,
     roomId,
     nick: hostNick(user),
+    audience: legacyAudienceOr(serviceAudience('sync')),
   });
   res.json({ token, expiresAt: expiresAt.toISOString() });
 });
@@ -318,9 +344,99 @@ router.post('/rooms/:id/analytics-ticket', requireAuthHost, requireRoomOwner, as
     userId: user.id,
     roomId: paramId(req.params.id),
     nick: hostNick(user),
+    audience: legacyAudienceOr(serviceAudience('analytics')),
   });
   res.json({ token, expiresAt: expiresAt.toISOString() });
 });
+
+/** Ejecuta middlewares en orden; el siguiente solo corre si el anterior llamó a `next()`. */
+function chain(...handlers: RequestHandler[]): RequestHandler {
+  return (req, res, next) => {
+    let index = 0;
+    const step = (err?: unknown) => {
+      if (err) return next(err);
+      const handler = handlers[index++];
+      if (!handler) return next();
+      Promise.resolve(handler(req, res, step)).catch(next);
+    };
+    step();
+  };
+}
+
+function ticketServiceParam(req: Request): TicketService {
+  return paramId((req.params as Record<string, string>).service) as TicketService;
+}
+
+const requireTicketService: RequestHandler = (req, res, next) => {
+  if (!isTicketService(paramId((req.params as Record<string, string>).service))) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  next();
+};
+
+// Host con la sala `disabled`: solo lo que se lee de una sala terminada (historial del chat en
+// social-core y KPIs). Lo en vivo (sync, voz, transmisión) → 410 Disabled (ADR 0019).
+const HOST_READABLE_WHEN_DISABLED: ReadonlySet<TicketService> = new Set(['social', 'analytics']);
+
+const requireHostTicketRoom: RequestHandler = (req, res, next) => {
+  const service = ticketServiceParam(req);
+  // analytics conserva la regla de analytics-ticket: los KPIs se ven también con la sala borrada.
+  if (service === 'analytics') return next();
+  return requireReadableRoom(req, res, () => {
+    if (req.room?.status === 'disabled' && !HOST_READABLE_WHEN_DISABLED.has(service)) {
+      return res.status(410).json({ error: 'Disabled' });
+    }
+    next();
+  });
+};
+
+const requireGuestTicketService: RequestHandler = (req, res, next) => {
+  if (!GUEST_TICKET_SERVICES.has(ticketServiceParam(req))) {
+    void auditDenied({ roomId: getRoomId(req) });
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  next();
+};
+
+/** Un invitado bloqueado en la sala no obtiene tickets (por dispositivo o, cliente viejo, por `sub`). */
+const requireGuestNotBanned: RequestHandler = async (req, res, next) => {
+  const roomId = getRoomId(req);
+  const deviceId = req.guestSession?.deviceId;
+  try {
+    const banned =
+      (deviceId ? await findBanByDevice(roomId, deviceId) : null) ?? (await findBanBySub(roomId, req.guest!.sub));
+    if (banned) {
+      void auditDenied({ roomId });
+      return res.status(403).json({ error: 'BANNED' });
+    }
+  } catch (err) {
+    logger.error('tickets: no se pudo comprobar el bloqueo', { error: (err as Error).message });
+    return res.status(503).json({ error: 'Service unavailable' });
+  }
+  next();
+};
+
+const hostTicketAuth = chain(requireAuthHost, requireRoomOwner, requireHostTicketRoom);
+const guestTicketAuth = chain(requireRoomGuest, requireGuestTicketService, requireGuestNotBanned, requireActiveRoom);
+
+// Un ticket por servicio (ADR 0030, mínimo privilegio). Un HS256 es la sesión del invitado; cualquier
+// otro token (ID token de Firebase) va por el camino del host dueño.
+router.post(
+  '/rooms/:id/tickets/:service',
+  requireTicketService,
+  (req, res, next) => {
+    const token = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.substring(7) : null;
+    const decoded = token ? (jwt.decode(token, { complete: true }) as jwt.Jwt | null) : null;
+    return (decoded?.header?.alg === 'HS256' ? guestTicketAuth : hostTicketAuth)(req, res, next);
+  },
+  (req, res) => {
+    const service = ticketServiceParam(req);
+    const ticket = req.guest
+      ? issueGuestServiceTicket(req.guest, service)
+      : issueHostServiceTicket({ userId: req.user!.id, roomId: getRoomId(req), nick: hostNick(req.user!) }, service);
+    res.json({ token: ticket.token, expires_at: ticket.expiresAt.toISOString(), audience: ticket.audience });
+  },
+);
 
 const mediaKeySchema = z
   .string()
@@ -660,6 +776,7 @@ router.post('/rooms/:id/guests/:jti/revoke', requireAuthHost, requireRoomOwner, 
   await markTokenRevoked(jti, Math.floor(session.expiresAt.getTime() / 1000));
   await publishRevoked(roomId, jti);
   res.json({ success: true });
+  void auditHostAction(req.user, 'guest.revoke', roomId);
 });
 
 // Bloqueo por dispositivo. Los invitados son anónimos: el bloqueo se ata al
@@ -724,6 +841,7 @@ router.post('/rooms/:id/bans', requireAuthHost, requireRoomOwner, validate(creat
     await setGuestSessionRevoked(s.jti);
   }
   res.json({ ban: banView(ban) });
+  void auditHostAction(req.user, 'ban.create', roomId);
 });
 
 router.get('/rooms/:id/bans', requireAuthHost, requireRoomOwner, requireActiveRoom, async (req, res) => {
@@ -739,6 +857,7 @@ router.delete('/rooms/:id/bans/:banId', requireAuthHost, requireRoomOwner, requi
     return res.status(404).json({ error: 'Not found' });
   }
   res.json({ success: true });
+  void auditHostAction(req.user, 'ban.delete', req.room!.id);
 });
 
 router.get('/invitations/:code', async (req, res) => {
@@ -779,10 +898,12 @@ router.post('/invitations/:code/revoke', requireAuthHost, async (req, res) => {
     return res.status(404).json({ error: 'Not found' });
   }
   if (room.hostId !== req.user!.id) {
+    void auditDenied({ user: req.user, roomId: room.id });
     return res.status(403).json({ error: 'Forbidden' });
   }
   await setRevoked(invitation.id, true);
   res.json({ success: true });
+  void auditHostAction(req.user, 'invitation.revoke', room.id);
 });
 
 const claimSchema = z.object({
