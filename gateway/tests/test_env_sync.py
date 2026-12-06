@@ -34,6 +34,11 @@ LOG_LEVEL=info
 """
 
 
+# Secretos propios de prueba con baja entropía (no deben parecer credenciales a Gitleaks).
+OWN_TURN = "mi-turn-" + "x" * 32
+OWN_JWT = "mi-jwt-" + "y" * 32
+
+
 class EnvSyncTests(unittest.TestCase):
     def setUp(self):
         self.mod = load_script()
@@ -62,17 +67,17 @@ class EnvSyncTests(unittest.TestCase):
         self.assertNotIn(first.group(1), other.read_text(encoding="utf-8"), "cada .env tiene su propio secreto")
 
     def test_replaces_sample_secrets_left_by_an_old_template(self):
-        self.env.write_text("JWT_SECRET=dev-secret-change-in-prod\nTURN_SECRET=propio-de-mi-maquina-0123456789abcdef\n", encoding="utf-8")
+        self.env.write_text(f"JWT_SECRET=dev-secret-change-in-prod\nTURN_SECRET={OWN_TURN}\n", encoding="utf-8")
         replaced = self.mod.sync(self.env, self.example)
         content = self.env.read_text(encoding="utf-8")
         self.assertIn("JWT_SECRET", replaced)
         self.assertNotIn("change-in-prod", content)
         self.assertRegex(content, r"(?m)^JWT_SECRET=[0-9a-f]{64}$")
-        self.assertIn("TURN_SECRET=propio-de-mi-maquina-0123456789abcdef\n", content, "un secreto propio no se toca")
+        self.assertIn(f"TURN_SECRET={OWN_TURN}\n", content, "un secreto propio no se toca")
         self.assertEqual(content.count("JWT_SECRET="), 1)
 
     def test_appends_only_missing_variables_and_keeps_existing_values(self):
-        mine = "# mío\nPOSTGRES_PASSWORD=mi-clave\nJWT_SECRET=otro-secreto-propio-de-mas-de-32-bytes\nEXTRA_LOCAL=1\n"
+        mine = f"# mío\nPOSTGRES_PASSWORD=mi-clave\nJWT_SECRET={OWN_JWT}\nEXTRA_LOCAL=1\n"
         self.env.write_text(mine, encoding="utf-8")
         added = self.mod.sync(self.env, self.example)
         self.assertEqual(added, ["CHAT_META_PEPPER", "LOG_LEVEL"])
