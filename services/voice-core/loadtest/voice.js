@@ -15,7 +15,9 @@ import { check } from 'k6';
 import { Counter, Rate, Trend } from 'k6/metrics';
 
 const BASE_URL = __ENV.BASE_URL || 'ws://localhost:8085';
-const SECRET = __ENV.JWT_SECRET || 'dev-secret-change-in-prod';
+// Sin valor por defecto: voice-core no arranca con un secreto de ejemplo ni de menos de 32 bytes.
+const SECRET = __ENV.JWT_SECRET;
+if (!SECRET) throw new Error('JWT_SECRET es obligatoria (la misma que usa voice-core)');
 const ROOM_ID = __ENV.ROOM_ID || `load-${Date.now()}`;
 const ROOM_SIZE = Number(__ENV.ROOM_SIZE || 5);
 const SESSION_S = Number(__ENV.SESSION_S || 6);

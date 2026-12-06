@@ -12,7 +12,8 @@
 
 namespace voice::testing {
 
-inline constexpr const char* kSecret = "test-secret";
+inline constexpr const char* kSecret =
+    "voice-core-test-secret-0123456789abcdef";  // >= 32 bytes, como exige la config
 inline constexpr const char* kIssuer = "tint-identity";
 // Audiencia propia de voice-core (ADR 0030) y la legada de la transición.
 inline constexpr const char* kAudience = "tint:voice";

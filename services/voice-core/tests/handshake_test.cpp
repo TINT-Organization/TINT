@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include "support/capture_log.hpp"
 #include "support/fake_mute_store.hpp"
 #include "support/fake_revocation.hpp"
 #include "support/fake_room_state.hpp"
@@ -99,6 +100,47 @@ TEST_F(HandshakeTest, RevokedTokenUpgradesAndCloses4001) {
   auto* close = std::get_if<AcceptThenClose>(&d);
   ASSERT_NE(close, nullptr);
   EXPECT_EQ(close->code, 4001);
+}
+
+// Escenario 4: cada rechazo de token deja un warn con motivo, ruta y sala; nunca el token.
+TEST_F(HandshakeTest, LogsTokenRejectionsWithoutTheToken) {
+  auto wrong_aud = guest_claims();
+  wrong_aud["aud"] = "tint:sync";
+  auto expired = guest_claims();
+  expired["exp"] = kNow - 1;
+  struct Case {
+    std::string token;
+    std::string room;
+    std::string reason;
+  };
+  for (const auto& c :
+       {Case{sign_jwt(wrong_aud), "room-1", "wrong audience"},
+        Case{sign_jwt(guest_claims(), "otro-secreto-0123456789abcdef0123"), "room-1", "bad signature"},
+        Case{sign_jwt(expired), "room-1", "token expired"},
+        Case{sign_jwt(guest_claims("room-2")), "room-1", "token is for another room"}}) {
+    CaptureLog log;
+    decide(target(c.token, c.room));
+    const std::string out = log.str();
+    EXPECT_NE(out.find(R"("level":"warn")"), std::string::npos) << out;
+    EXPECT_NE(out.find(R"("reason":")" + c.reason + "\""), std::string::npos) << out;
+    EXPECT_NE(out.find(R"("route":"/ws/voice")"), std::string::npos) << out;
+    EXPECT_NE(out.find(R"("room_id":")" + c.room + "\""), std::string::npos) << out;
+    EXPECT_EQ(out.find(c.token), std::string::npos) << "nunca se registra el token";
+    EXPECT_EQ(out.find(c.token.substr(c.token.rfind('.') + 1)), std::string::npos) << "ni su firma";
+  }
+}
+
+TEST_F(HandshakeTest, LogsRevokedTokens) {
+  revocation.revoke("jti-ana");
+  CaptureLog log;
+  decide(target(sign_jwt(guest_claims())));
+  EXPECT_NE(log.str().find(R"("reason":"token revoked")"), std::string::npos) << log.str();
+}
+
+TEST_F(HandshakeTest, DoesNotLogAcceptedHandshakes) {
+  CaptureLog log;
+  decide(target(sign_jwt(guest_claims())));
+  EXPECT_EQ(log.str(), "");
 }
 
 TEST_F(HandshakeTest, FailsClosedWhenRevocationIsUnavailable) {
