@@ -72,6 +72,24 @@ describe('requireRoomGuest', () => {
     expect((await run(sign(claims, { issuer: 'otro' }))).res.status).toHaveBeenCalledWith(401);
   });
 
+  it('401 si el guest token no lleva exp numérico (escenario 4)', async () => {
+    setRevokedKeys();
+    const claims = { room_id: 'room-1', role: 'participant', jti: 'x', sub: 's' };
+    const opts = { algorithm: 'HS256' as const, issuer: env.JWT_ISSUER, audience: env.JWT_AUDIENCE };
+    const withoutExp = jwt.sign(claims, env.JWT_SECRET, opts);
+    // Payload en texto: jsonwebtoken no valida los claims y deja pasar un exp de texto.
+    const stringExp = jwt.sign(
+      JSON.stringify({ ...claims, exp: '9999999999', iss: env.JWT_ISSUER, aud: env.JWT_AUDIENCE }),
+      env.JWT_SECRET,
+      { algorithm: 'HS256' },
+    );
+    for (const token of [withoutExp, stringExp]) {
+      const { res, next } = await run(token);
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(next).not.toHaveBeenCalled();
+    }
+  });
+
   it('401 si el token no es de participante o le falta jti', async () => {
     setRevokedKeys();
     expect((await run(sign({ room_id: 'room-1', role: 'host', jti: 'x', sub: 's' }))).res.status).toHaveBeenCalledWith(401);

@@ -22,7 +22,7 @@ export interface GuestTokenPayload {
  */
 export function issueGuestToken(roomId: string, nick: string): { token: string; payload: GuestTokenPayload } {
   const now = Math.floor(Date.now() / 1000);
-  const ttlHours = parseInt(env.GUEST_TOKEN_TTL_HOURS, 10);
+  const ttlHours = env.GUEST_TOKEN_TTL_HOURS;
   const exp = now + ttlHours * 60 * 60;
   const payload: GuestTokenPayload = {
     sub: `guest:${uuidv4()}`,

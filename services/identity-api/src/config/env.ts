@@ -3,6 +3,8 @@ import { LOG_LEVELS, logger } from '../logging.js';
 
 /** Longitud mínima de `JWT_SECRET` en bytes (HS256: al menos el tamaño del hash). */
 export const MIN_JWT_SECRET_BYTES = 32;
+/** Tope de la vida de los tickets HS256 (sync, analytics y por servicio), en segundos. */
+export const MAX_TICKET_TTL_SECONDS = 3600;
 /** Fragmentos de los secretos de ejemplo: con uno de ellos, el proceso no arranca. */
 const PLACEHOLDER_SECRET = /change-in-prod|change-me|changeme/i;
 
@@ -51,11 +53,13 @@ const envSchema = z.object({
       if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
     },
   ),
-  GUEST_TOKEN_TTL_HOURS: z.string().default('4'),
+  // Vida del guest token: entero positivo de como máximo 24 h (escenario 4).
+  GUEST_TOKEN_TTL_HOURS: z.coerce.number().int().positive().max(24).default(4),
   INVITATION_DEFAULT_TTL_HOURS: z.string().default('24'),
-  SYNC_TICKET_TTL_SECONDS: z.coerce.number().int().positive().default(600),
+  // Tickets de corta vida (escenario 4): como máximo 1 h.
+  SYNC_TICKET_TTL_SECONDS: z.coerce.number().int().positive().max(MAX_TICKET_TTL_SECONDS).default(600),
   // Vida de los tickets por servicio de POST /rooms/:id/tickets/:service (ADR 0030).
-  SERVICE_TICKET_TTL_SECONDS: z.coerce.number().int().positive().default(600),
+  SERVICE_TICKET_TTL_SECONDS: z.coerce.number().int().positive().max(MAX_TICKET_TTL_SECONDS).default(600),
   DATABASE_URL: z.string().default('postgres://tint:tint@localhost:5432/tint'),
   REDIS_URL: z.string().default('redis://localhost:6379'),
   // MinIO / S3: firmado de URLs GET para reproducir el vídeo de la sala.
