@@ -42,10 +42,20 @@ class Settings:
             raise ConfigError(f"faltan variables de entorno: {', '.join(missing)}")
 
         optional: dict = {}
+        # Un espacio o salto de línea de más en el .env haría que ningún ticket coincidiera (o
+        # que una legada "vacía" siguiera activa): se recortan. Sin definir = valor por defecto;
+        # definida pero vacía = error de despliegue, no se cae en silencio al defecto.
+        if "JWT_AUDIENCE" in env:
+            audience = env["JWT_AUDIENCE"].strip()
+            if not audience:
+                raise ConfigError("JWT_AUDIENCE está vacía")
+            optional["jwt_audience"] = audience
+        # La legada vacía tras recortar = desactivada (falla cerrado).
+        legacy = env.get("JWT_LEGACY_AUDIENCE", "").strip()
+        if legacy:
+            optional["jwt_legacy_audience"] = legacy
         for var, attr in (
             ("JWT_ISSUER", "jwt_issuer"),
-            ("JWT_AUDIENCE", "jwt_audience"),
-            ("JWT_LEGACY_AUDIENCE", "jwt_legacy_audience"),
             ("REDIS_URL", "redis_url"),
             # Nombre estable por réplica: al reiniciar recupera sus propios pendientes.
             ("ANALYTICS_CONSUMER", "consumer"),
