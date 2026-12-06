@@ -121,7 +121,7 @@ CORS: `OPTIONS` responde `204` con `Access-Control-Allow-Methods: PUT, DELETE` y
 ## Estructura
 | Ruta | Rol |
 | :--- | :--- |
-| `src/auth/` | `base64url`, `TokenVerifier` (HS256, `iss`, `aud` propia o legada, `exp`, rol). |
+| `src/auth/` | `base64url`, `TokenVerifier` (HS256, `iss`, `aud` propia o legada —string o lista de un elemento—, `exp`, rol). |
 | `src/domain/voice_room` | Membresía y cupo de una sala, sin red. |
 | `src/protocol/messages` | Parseo defensivo de mensajes del cliente y construcción de los del servidor. |
 | `src/moderation/mute_store` | Interfaz `MuteStore` y `can_moderate` (host/cohost). |
@@ -177,7 +177,7 @@ Sanitizers: `-DVOICE_SANITIZE=address` o `-DVOICE_SANITIZE=thread`. Cobertura: `
 | `REDIS_URL` | — (obligatoria) | `redis://[:pass@]host[:port][/db]`. |
 | `JWT_SECRET` | — (obligatoria) | El mismo de identity-api. Se recorta y voice-core **no arranca** (sale con `2` y registra el motivo, nunca el valor) si queda vacío, tiene menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas). |
 | `JWT_ISSUER` | `tint-identity` | Igual a identity-api. |
-| `JWT_AUDIENCE` | `tint:voice` | Audiencia propia de voice-core (ADR 0030): `aud` (string o lista) debe contenerla. Compose le da `tint:voice`. Definida pero en blanco: no arranca. |
+| `JWT_AUDIENCE` | `tint:voice` | Audiencia propia de voice-core (ADR 0030): `aud` debe ser ese string o una lista con **un solo** elemento igual (una lista con varias audiencias se rechaza). Compose le da `tint:voice`. Definida pero en blanco: no arranca. |
 | `JWT_LEGACY_AUDIENCE` | vacío | Transición del ADR 0030: si tiene valor (p. ej. `tint:room`, se recorta), también se acepta esa audiencia. Vacía o en blanco = desactivada (falla cerrado). |
 | `ALLOWED_ORIGINS` | `localhost:5173,127.0.0.1:5173` | `host[:puerto]` (en compose viene de `VOICE_ALLOWED_ORIGINS`). |
 | `VOICE_MAX_MEMBERS` | `8` | Cupo de la voz por sala (2–16). |
