@@ -16,9 +16,9 @@ import (
 const LaserPerSecond = 30
 
 // isModerator indica si los claims verificados prueban ser host o cohost de
-// esta sala. Solo cuenta un HS256 de identity-api ligado a la sala (el
-// sync-ticket del host): un Firebase ID token no dice de qué sala es dueño
-// el usuario, así que no da permisos de moderación (falla cerrado).
+// esta sala: un ticket HS256 tint:social de identity-api verificado
+// (IsGuest), ligado a la sala y con role host o cohost. Unos claims sin
+// verificar o sin sala nunca moderan (falla cerrado).
 func isModerator(c auth.Claims, roomID string) bool {
 	if !c.IsGuest || c.RoomID == "" || c.RoomID != roomID {
 		return false

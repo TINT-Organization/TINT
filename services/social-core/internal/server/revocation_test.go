@@ -34,7 +34,7 @@ func waitSubscribed(t *testing.T, mr *miniredis.Miniredis, channel string) {
 func TestSocialRevokedGuest(t *testing.T) {
 	const secret = "s3cr3t"
 	mr := miniredis.RunT(t)
-	env := map[string]string{"REDIS_URL": "redis://" + mr.Addr(), "JWT_SECRET": secret, "FIREBASE_PROJECT_ID": "tint-login"}
+	env := map[string]string{"REDIS_URL": "redis://" + mr.Addr(), "JWT_SECRET": secret}
 	deps := DefaultDeps(func(k string) string { return env[k] })
 	srv := httptest.NewServer(NewRouterWithDeps(deps))
 	defer srv.Close()

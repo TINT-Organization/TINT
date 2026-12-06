@@ -172,3 +172,28 @@ func TestBearerToken(t *testing.T) {
 		t.Fatalf("sin token debe dar ErrMissingToken, got %v", err)
 	}
 }
+
+// Solo HS256: un token con otro alg en el header (RS256 de Firebase, none,
+// HS512...) se rechaza aunque el HMAC-SHA256 del contenido sea correcto.
+func TestVerifyGuestRequiresHS256Header(t *testing.T) {
+	now := time.Now()
+	raw, _ := json.Marshal(guestClaims(now, nil))
+	body := base64.RawURLEncoding.EncodeToString(raw)
+	for name, h := range map[string]string{
+		"RS256":         `{"alg":"RS256","kid":"k1","typ":"JWT"}`,
+		"none":          `{"alg":"none","typ":"JWT"}`,
+		"HS512":         `{"alg":"HS512","typ":"JWT"}`,
+		"sin alg":       `{"typ":"JWT"}`,
+		"header basura": `{alg`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			header := base64.RawURLEncoding.EncodeToString([]byte(h))
+			mac := hmac.New(sha256.New, []byte("secret"))
+			_, _ = mac.Write([]byte(header + "." + body))
+			tok := header + "." + body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+			if _, err := VerifyGuest(tok, guestCfg, "r1", now); err != ErrInvalidToken {
+				t.Fatalf("err = %v, want ErrInvalidToken", err)
+			}
+		})
+	}
+}

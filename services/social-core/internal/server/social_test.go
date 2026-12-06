@@ -18,6 +18,9 @@ import (
 	"github.com/HanamDavid/tint-monorepo/services/social-core/internal/socialevent"
 )
 
+// testSecret tiene 32 bytes y ningún marcador de secreto de ejemplo.
+const testSecret = "k8Vq2pLm9Xw4Rt7Yz1Bn6Hc3Jd5Fg0Sa"
+
 func guestToken(t *testing.T, secret, sub, room string, exp time.Time) string {
 	t.Helper()
 	return guestTokenAs(t, secret, sub, "Invitado", room, exp)
@@ -37,12 +40,11 @@ func signGuestToken(t *testing.T, secret string, claims map[string]any) string {
 func testDeps(secret string) *Deps {
 	var n atomic.Int64
 	return &Deps{
-		Hub:               chat.NewHub(),
-		History:           chat.NewMemoryStore(50),
-		JWTSecret:         secret,
-		FirebaseProjectID: "tint-login",
-		Now:               func() time.Time { return time.Now().UTC() },
-		NewID:             func() string { return "srv-conn-" + itoa(n.Add(1)) },
+		Hub:       chat.NewHub(),
+		History:   chat.NewMemoryStore(50),
+		JWTSecret: secret,
+		Now:       func() time.Time { return time.Now().UTC() },
+		NewID:     func() string { return "srv-conn-" + itoa(n.Add(1)) },
 	}
 }
 

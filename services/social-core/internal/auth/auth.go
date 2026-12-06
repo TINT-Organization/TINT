@@ -1,8 +1,10 @@
-// Package auth valida tokens de host (Firebase) e invitado para /ws/social.
+// Package auth valida los tickets de /ws/social y GET /api/v1/social/...
 //
-// Guest tokens: HS256 con el JWT_SECRET compartido con identity-api.
-// Host tokens: Firebase ID tokens RS256 verificados contra los certificados
-// públicos de Google (ver firebase.go). Ante cualquier duda, se rechaza.
+// Solo acepta tickets HS256 firmados por identity-api con el JWT_SECRET
+// compartido y la audiencia propia (tint:social, ADR 0030), tanto del host
+// como del invitado. Los ID tokens de Firebase (RS256) los verifica solo
+// identity-api: aquí cualquier alg distinto de HS256 es un token inválido.
+// Ante cualquier duda, se rechaza.
 package auth
 
 import (
@@ -21,6 +23,8 @@ type Claims struct {
 	RoomID  string
 	Role    string
 	Nick    string
+	// IsGuest: los claims vienen de un ticket HS256 de identity-api ya
+	// verificado (host o invitado); isModerator lo exige.
 	IsGuest bool
 	// JTI identifica el token HS256: permite revocarlo (token:revoked:{jti}).
 	JTI string
@@ -80,12 +84,16 @@ func hasAudience(raw json.RawMessage, accepted ...string) bool {
 	return false
 }
 
-// VerifyGuest verifica un token HS256 emitido por identity-api: firma, iss,
-// aud, exp obligatorio, sub y jti no vacíos y que sea de wantRoom.
+// VerifyGuest verifica un ticket HS256 emitido por identity-api (del host o
+// del invitado): alg HS256, firma, iss, aud, exp obligatorio, sub y jti no
+// vacíos y que sea de wantRoom.
 func VerifyGuest(token string, cfg GuestConfig, wantRoom string, now time.Time) (Claims, error) {
 	secret := cfg.Secret
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 || secret == "" {
+		return Claims{}, ErrInvalidToken
+	}
+	if !isHS256Header(parts[0]) {
 		return Claims{}, ErrInvalidToken
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
@@ -125,6 +133,18 @@ func VerifyGuest(token string, cfg GuestConfig, wantRoom string, now time.Time) 
 		return Claims{}, ErrExpired
 	}
 	return Claims{Subject: p.Sub, RoomID: p.RoomID, Role: p.Role, Nick: p.Nick, IsGuest: true, JTI: p.JTI}, nil
+}
+
+// isHS256Header indica si el header JWT declara alg HS256 (y nada más vale).
+func isHS256Header(seg string) bool {
+	raw, err := base64.RawURLEncoding.DecodeString(seg)
+	if err != nil {
+		return false
+	}
+	var h struct {
+		Alg string `json:"alg"`
+	}
+	return json.Unmarshal(raw, &h) == nil && h.Alg == "HS256"
 }
 
 // BearerToken extrae el token de un header Authorization o query ?token=.

@@ -10,7 +10,6 @@ Gestionas la interactividad de la audiencia en **TINT**: chat, reacciones con co
 - WebSockets (canal social, independiente de `/ws/sync`)
 - Redis: Sorted Sets (leaderboards), Hashes/contadores (heatmaps), Pub/Sub
 - Imagen Docker `distroless/static` (non-root)
-- Verificación de Firebase ID tokens solo con la librería estándar (`crypto/rsa`, `crypto/x509`): sin dependencias nuevas.
 - MongoDB (`go.mongodb.org/mongo-driver/v2` v2.8.2, el driver oficial; la versión más reciente compatible con Go 1.22): metadatos del chat ([ADR 0025](../../docs/adr/0025-metadatos-del-chat-en-mongodb.md)).
 
 ## Responsabilidades
@@ -105,7 +104,7 @@ JSON sobre `/ws/social`. Todo lo que se emite a la sala viaja también por `room
 
 Códigos de `error`: `INVALID_PAYLOAD` (también opción de trivia fuera de rango o más de 50 trivias programadas), `TEXT_TOO_LONG`, `INVALID_EMOJI`, `RATE_LIMITED` (con `retry_after_ms`; reacciones limitadas por `sub` e IP), `FORBIDDEN` (láser, encuestas, moderación del chat, programación o `trivia_launch_now` de trivias sin ser host o cohost), `POLL_ACTIVE`, `POLL_CLOSED` (votar o cerrar una encuesta ya cerrada o vencida), `POLL_NOT_FOUND` (`poll_id` que no es la encuesta actual), `SLOW_MODE` (con `retry_after_ms`), `MUTED`, `TRIVIA_NOT_FOUND` (no existe o todavía no se abrió), `TRIVIA_CLOSED` (responder tras `closes_at_ms`, o borrar, editar o lanzar una que ya salió), `ALREADY_ANSWERED`, `UNAVAILABLE` (sin Redis o Redis caído: encuestas, recap, moderación y trivias; con Redis caído, el `chat_send` de los participantes falla cerrado porque no se puede comprobar el silencio).
 
-**Host/cohost** = un HS256 de identity-api ligado a la sala con `role` `host` o `cohost` (el sync-ticket). Un Firebase ID token no dice de qué sala es dueño el usuario, así que **no** da permisos de moderación (falla cerrado): la web debe abrir `/ws/social` con el sync-ticket para usar láser, encuestas, moderación del chat y trivias (y para quedar exenta del modo lento y del silencio).
+**Host/cohost** = un ticket HS256 `tint:social` de identity-api ligado a la sala con `role` `host` o `cohost` (`isModerator`). Es lo que da láser, encuestas, moderación del chat y trivias (y la exención del modo lento y del silencio).
 
 **`my_vote`:** el broadcast es el mismo para todos, así que solo los mensajes dirigidos a un cliente (al entrar y la respuesta a su propio voto) llevan `my_vote`; los broadcasts lo omiten y el cliente conserva el último que conoció para ese `poll_id`.
 
@@ -126,12 +125,12 @@ Códigos de `error`: `INVALID_PAYLOAD` (también opción de trivia fuera de rang
 **Recap:** pausas = `PAUSE`; rebobinados = `SEEK` que cae más de 1 s por debajo de la posición proyectada del ancla previa (`last_pos`; si se reproducía, avanza con `updated_at_ms` y `rate`). Los eventos con `version` menor que el ancla llegaron tarde y no la mueven. Solo se cuentan los eventos que ve alguna réplica con clientes en la sala (la suscripción existe mientras haya conexiones). Empates: bucket más temprano y `user_id` menor. Sin Redis, láser funciona en una réplica; encuestas y recap responden `UNAVAILABLE`.
 
 ## Autenticación de `/ws/social`
-El verificador se elige por el `alg` del header del token; nada se acepta sin firma válida y todo falla cerrado. Con ADR 0030 cada servicio tiene su audiencia: un ticket emitido para otro servicio nunca abre `/ws/social` ni `GET …/chat`.
+Solo se aceptan tickets **HS256** emitidos por identity-api con la audiencia de social-core ([ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)): web y Android piden a identity-api un ticket `tint:social` (`POST /api/v1/rooms/:id/tickets/social`) tanto para el host como para el invitado. Los ID tokens de Firebase los verifica **solo** identity-api: aquí un RS256 (aunque su firma sea válida), `alg: none` o cualquier otro `alg` es un token inválido (`401`). Nada se acepta sin firma válida y todo falla cerrado; un ticket emitido para otro servicio nunca abre `/ws/social` ni `GET …/chat`.
 
 | Token | Quién | Verificación |
 | :--- | :--- | :--- |
-| HS256 (guest token, sync-ticket o ticket `social` de identity-api) | Invitado | Firma con `JWT_SECRET`, `iss` = `JWT_ISSUER`, `aud` (string o lista, RFC 7519) que contenga `JWT_AUDIENCE` (`tint:social` en Compose) o, solo si tiene valor, `JWT_LEGACY_AUDIENCE` (`tint:room` durante la transición de [ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)), `exp` obligatorio, `sub` y `jti` no vacíos, `room_id` = sala (si no, 403). Un HS256 inválido **no** cae al camino de host. |
-| RS256 (Firebase ID token) | Host | Firma contra el certificado del `kid` ([certificados públicos de Google](https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com), caché según `Cache-Control max-age`, refetch ante `kid` desconocido como mucho 1/min); `iss` = `https://securetoken.google.com/<FIREBASE_PROJECT_ID>`, `aud` = `FIREBASE_PROJECT_ID`, `exp` e `iat` obligatorios, `sub` no vacío. Sin `FIREBASE_PROJECT_ID` o sin certificados → 401. |
+| HS256 (ticket `social` de identity-api; durante la transición también el guest token y el sync-ticket con la audiencia legada) | Host, cohost e invitado | Firma con `JWT_SECRET`, `iss` = `JWT_ISSUER`, `aud` (string o lista, RFC 7519) que contenga `JWT_AUDIENCE` (`tint:social` en Compose) o, solo si tiene valor, `JWT_LEGACY_AUDIENCE` (`tint:room` durante la transición de [ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)), `exp` obligatorio, `sub` y `jti` no vacíos, `room_id` = sala (si no, 403). |
+| Cualquier otro `alg` (RS256 de Firebase, `none`, HS512…) | — | `401` |
 
 **Handshake ([ADR 0014](../../docs/adr/0014-upgrade-y-cierre-4xxx-para-estados-terminales.md)):** los estados terminales hacen upgrade y cierran con un código `4xxx` (el `Origin` se comprueba antes, en el upgrade: fuera de `ALLOWED_ORIGINS` → 403):
 
@@ -149,7 +148,7 @@ El verificador se elige por el `alg` del header del token; nada se acepta sin fi
 ## REST
 | Ruta | Quién | Éxito | Errores |
 | :--- | :--- | :--- | :--- |
-| `GET /api/v1/social/rooms/{id}/chat` (`Authorization: Bearer <sync-ticket>`) | Host/cohost de esa sala (HS256); también con la sala deshabilitada (HU-LIVE-09 AC3) | `200 {"room_id","messages":[chat_message…]}`: los mismos objetos del WebSocket, del más antiguo al más nuevo, máx. 100 (mientras dure la clave: 12 h) | `401 {"error":"UNAUTHORIZED"}` (sin token, firma inválida, audiencia de otro servicio, caducado o revocado) · `403 {"error":"FORBIDDEN"}` (participante, Firebase ID token o sala ajena) · `503 {"error":"UNAVAILABLE"}` (sin Redis o Redis caído) |
+| `GET /api/v1/social/rooms/{id}/chat` (`Authorization: Bearer <sync-ticket>`) | Host/cohost de esa sala (HS256); también con la sala deshabilitada (HU-LIVE-09 AC3) | `200 {"room_id","messages":[chat_message…]}`: los mismos objetos del WebSocket, del más antiguo al más nuevo, máx. 100 (mientras dure la clave: 12 h) | `401 {"error":"UNAUTHORIZED"}` (sin token, firma inválida, audiencia de otro servicio, caducado o revocado) · `403 {"error":"FORBIDDEN"}` (participante o sala ajena) · `503 {"error":"UNAVAILABLE"}` (sin Redis o Redis caído) |
 
 Sin cabeceras CORS: como `/ws/social`, se sirve por el gateway en el mismo origen que la web.
 
@@ -179,8 +178,7 @@ Contrato: [docs/contrato-eventos-analitica.md](../../docs/contrato-eventos-anali
 | `JWT_SECRET` | — (**obligatoria**: sin ella no arranca) | Secreto HS256 compartido con identity-api |
 | `JWT_ISSUER` | `tint-identity` | `iss` esperado en tokens HS256 |
 | `JWT_AUDIENCE` | `tint:room` | Audiencia propia de social-core en tokens HS256; Compose le da `tint:social` (ADR 0030) |
-| `JWT_LEGACY_AUDIENCE` | vacía | Audiencia legada aceptada además de la propia durante la transición de ADR 0030 (`tint:room`). Vacía = desactivada: solo vale `JWT_AUDIENCE`. No afecta a los Firebase ID tokens |
-| `FIREBASE_PROJECT_ID` | — (vacía = se rechazan los host tokens) | Proyecto Firebase de los host tokens |
+| `JWT_LEGACY_AUDIENCE` | vacía | Audiencia legada aceptada además de la propia durante la transición de ADR 0030 (`tint:room`). Vacía = desactivada: solo vale `JWT_AUDIENCE` |
 | `ALLOWED_ORIGINS` | `localhost:5173,127.0.0.1:5173` | Patrones de origen (host[:puerto]) aceptados en el handshake; en compose sale de `SOCIAL_ALLOWED_ORIGINS` |
 | `REDIS_URL` | — (vacía = memoria, una réplica) | Historial, Pub/Sub entre réplicas, revocación, encuestas, recap, moderación del chat, trivias y analítica |
 | `SOCIAL_REACTION_LIMIT` | `5` | Reacciones por segundo por usuario (`sub`) |
