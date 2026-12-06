@@ -19,7 +19,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := server.Run(ctx, os.Getenv); err != nil {
+	if err := server.Run(ctx, os.LookupEnv); err != nil {
 		slog.Error("sync-core terminó con error", "error", err)
 		os.Exit(1)
 	}

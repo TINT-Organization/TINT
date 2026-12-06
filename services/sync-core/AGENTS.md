@@ -55,7 +55,7 @@ La posición nunca se guarda "en vivo": `posición(t) = position_ms + (t − upd
 ### Conexión
 `GET /ws/sync?room_id={id}&token={JWT}` (el token va en la query porque el navegador no permite headers en WebSocket; **nunca registres la URL completa**).
 
-Tokens HS256 firmados por identity-api con `JWT_SECRET`, `iss=tint-identity`, `exp` obligatorio, `sub` no vacío, `room_id` igual al de la query y **audiencia propia** ([ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)): `aud` (string o lista, RFC 7519) debe contener `JWT_AUDIENCE` (`tint:sync` en Compose) o, solo durante la transición y si tiene valor, `JWT_LEGACY_AUDIENCE` (`tint:room`). Un ticket de otro servicio (`tint:social`, `tint:voice`, `tint:stream`, `tint:analytics`, `tint:api`) es un token inválido: `401` antes del upgrade, aunque además esté expirado (nunca llega al `4003`). Con `JWT_LEGACY_AUDIENCE` vacía, `tint:room` también se rechaza (falla cerrado).
+Tokens HS256 firmados por identity-api con `JWT_SECRET`, `iss=tint-identity`, `exp` obligatorio, `sub` no vacío, `room_id` igual al de la query y **audiencia propia** ([ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)): `aud` debe ser **un solo valor** (string o lista de un elemento; una lista de varias audiencias se rechaza aunque incluya la propia) igual a `JWT_AUDIENCE` (`tint:sync`) o, solo durante la transición y si tiene valor, `JWT_LEGACY_AUDIENCE` (`tint:room`). Un ticket de otro servicio (`tint:social`, `tint:voice`, `tint:stream`, `tint:analytics`, `tint:api`) es un token inválido: `401` antes del upgrade, aunque además esté expirado (nunca llega al `4003`). Con `JWT_LEGACY_AUDIENCE` vacía, `tint:room` también se rechaza (falla cerrado).
 - **Guest token** (al unirse a la sala) → `role: participant`.
 - **Sync-ticket** (`POST /api/v1/rooms/:id/sync-ticket`) → `role: host` (`cohost` también puede controlar).
 
@@ -73,6 +73,8 @@ Tokens HS256 firmados por identity-api con `JWT_SECRET`, `iss=tint-identity`, `e
 | OK | `101` y el servidor envía de inmediato un `STATE` |
 
 Los casos terminales hacen upgrade porque el navegador no ve el status HTTP de un handshake rechazado (solo un cierre `1006`), y un cliente que reconecta ante `1006` lo haría para siempre.
+
+Cada token rechazado (`401`, `403`, `4001`, `4003`) deja una línea `warn` `ws: token rechazado` con `reason` (`audience`, `expired`, `signature`, `issuer`, `malformed`, `missing_claim`, `room_mismatch`, `unknown_role`, `revoked` o `invalid`), `status` y `room_id`; **nunca** el token ni la URL.
 
 **Códigos de cierre terminales** (el cliente **no** debe reconectar con el mismo token):
 
@@ -146,7 +148,7 @@ Todos los mensajes son JSON con `event_id`, `type`, `room_id`, `position_ms`, `o
 ## Arquitectura interna
 | Paquete | Responsabilidad |
 | :--- | :--- |
-| `internal/config` | Configuración desde el entorno (`getenv` inyectable). |
+| `internal/config` | Configuración desde el entorno (`lookup` inyectable, `os.LookupEnv`); falla rápido con secretos inseguros. |
 | `internal/syncevent` | Contrato `Event`, tipos, códigos de error, validación y claves Redis. |
 | `internal/master` | Reloj Maestro puro (sin I/O): ancla, `PositionAt`, `Apply`. |
 | `internal/drift` | EWMA del RTT y decisión de corrección (`rate`/`seek`). |
@@ -177,9 +179,9 @@ Todos los mensajes son JSON con `event_id`, `type`, `room_id`, `position_ms`, `o
 | :--- | :--- | :--- |
 | `SYNC_CORE_ADDR` | `:8080` | Dirección de escucha HTTP. |
 | `REDIS_URL` | `redis://localhost:6379` | Redis de estado, Pub/Sub y streams. |
-| `JWT_SECRET` | — (**obligatoria**) | Secreto HS256; debe ser el mismo de identity-api. Sin él el servicio no arranca. |
+| `JWT_SECRET` | — (**obligatoria**) | Secreto HS256; debe ser el mismo de identity-api. El servicio no arranca (sale con código ≠ 0 y registra el motivo, nunca el valor) si, recortado, está vacío, mide menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas). |
 | `JWT_ISSUER` | `tint-identity` | `iss` esperado. |
-| `JWT_AUDIENCE` | `tint:room` | Audiencia propia de sync-core; Compose le da `tint:sync` (ADR 0030). |
+| `JWT_AUDIENCE` | `tint:sync` | Audiencia propia de sync-core (ADR 0030); nunca `tint:room` por defecto. Definida pero vacía, el servicio no arranca. |
 | `JWT_LEGACY_AUDIENCE` | vacía | Audiencia legada aceptada además de la propia durante la transición de ADR 0030 (`tint:room`). Vacía = desactivada: solo se acepta `JWT_AUDIENCE`. |
 | `ALLOWED_ORIGINS` | `localhost:5173,127.0.0.1:5173` | Patrones de host permitidos en el handshake, separados por coma. |
 | `ROOM_TTL` | `12h` | Periodo de gracia de la sala (duración Go, positiva). |

@@ -25,9 +25,14 @@ const BASE_URL = __ENV.BASE_URL || 'ws://localhost:8083';
 const ROOM_ID = __ENV.ROOM_ID || `loadtest-${Date.now()}`;
 const VUS = parseInt(__ENV.VUS || '500', 10);
 const DURATION = __ENV.DURATION || '60s';
-const JWT_SECRET = __ENV.JWT_SECRET || 'dev-secret-change-in-prod';
+// Sin valor por defecto: sync-core no arranca con un secreto de ejemplo o de
+// menos de 32 bytes, así que hay que pasar el mismo con el que corre.
+const JWT_SECRET = __ENV.JWT_SECRET || '';
+if (JWT_SECRET.trim().length < 32) {
+  throw new Error('JWT_SECRET es obligatorio (>= 32 bytes, el mismo de sync-core)');
+}
 const JWT_ISSUER = __ENV.JWT_ISSUER || 'tint-identity';
-const JWT_AUDIENCE = __ENV.JWT_AUDIENCE || 'tint:room';
+const JWT_AUDIENCE = __ENV.JWT_AUDIENCE || 'tint:sync';
 const SEEK_EVERY = __ENV.SEEK_EVERY || '10s';
 // Cada participante intenta una vez un comando (PAUSE) para verificar que el
 // servidor responde FORBIDDEN. Desactivar con -e PROBE_FORBIDDEN=false.

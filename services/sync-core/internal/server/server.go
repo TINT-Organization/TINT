@@ -28,9 +28,10 @@ const (
 )
 
 // Run arranca el servicio y bloquea hasta que falle o ctx se cancele, en
-// cuyo caso apaga el servidor HTTP de forma ordenada.
-func Run(ctx context.Context, getenv func(string) string) error {
-	cfg, err := config.Load(getenv)
+// cuyo caso apaga el servidor HTTP de forma ordenada. lookup es
+// os.LookupEnv (inyectable en pruebas).
+func Run(ctx context.Context, lookup func(string) (string, bool)) error {
+	cfg, err := config.Load(lookup)
 	if err != nil {
 		return err
 	}
