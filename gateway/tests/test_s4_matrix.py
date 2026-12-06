@@ -182,6 +182,18 @@ class LocalEnvTests(unittest.TestCase):
         self.assertEqual(env.count("JWT_SECRET="), 1)
         self.assertTrue(env.endswith("JWT_SECRET=abc\nGATEWAY_HTTPS_PORT=8443\n"))
 
+    def test_bench_secrets_pass_env_check(self):
+        # Desde ADR 0030 la plantilla trae JWT_SECRET, TURN_SECRET e INTERNAL_API_SECRET vacíos y
+        # env-check rechaza vacíos, cortos o de ejemplo: el banco local debe generar los tres.
+        generated = run.bench_secrets()
+        self.assertEqual(set(generated), {"JWT_SECRET", "TURN_SECRET", "INTERNAL_API_SECRET"})
+        for key, value in generated.items():
+            with self.subTest(key=key):
+                self.assertGreaterEqual(len(value.encode()), 32)
+                self.assertNotRegex(value.lower(), "change-in-prod|change-me|changeme")
+        self.assertEqual(len(set(generated.values())), 3, "cada secreto es distinto")
+        self.assertNotEqual(generated, run.bench_secrets(), "cada banco genera los suyos")
+
 
 if __name__ == "__main__":
     unittest.main()

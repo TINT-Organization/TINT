@@ -174,6 +174,12 @@ LOCAL_SERVICES = "gateway web identity-api postgres redis minio minio-init fireb
 LOCAL_OVERRIDE = ".bench/compose.bench.yml"
 
 
+def bench_secrets() -> dict[str, str]:
+    """Secretos aleatorios del banco local. Desde ADR 0030 la plantilla trae los tres vacíos y env-check
+    rechaza vacíos, de menos de 32 bytes o con un marcador de ejemplo: sin ellos el stack no arranca."""
+    return {key: secrets.token_hex(32) for key in ("JWT_SECRET", "TURN_SECRET", "INTERNAL_API_SECRET")}
+
+
 def local_env(example: str, overrides: dict[str, str]) -> str:
     """.env del banco local: el .env.example del commit medido con las claves de `overrides` reemplazadas."""
     keep = [line for line in example.splitlines()
@@ -270,7 +276,7 @@ def prepare_local(ctx: Ctx, args: argparse.Namespace) -> None:
     (dest / LOCAL_OVERRIDE).write_text(override, encoding="utf-8")
     (dest / ".bench" / "commit").write_text(commit + "\n")
     overrides = {
-        "JWT_SECRET": secrets.token_hex(24),
+        **bench_secrets(),
         "FIREBASE_PROJECT_ID": "demo-tint",
         "FIREBASE_AUTH_EMULATOR_HOST": "firebase-auth-emulator:9099",
         "GATEWAY_HTTPS_PORT": str(ctx.port),
