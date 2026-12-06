@@ -1,4 +1,5 @@
 import json
+import logging
 import threading
 import time
 import urllib.error
@@ -627,3 +628,82 @@ def test_server_errors_and_preflight(server):
     assert headers["Access-Control-Allow-Origin"] == ORIGIN
     status, _headers, _body = request(f"{server}/healthz", method="DELETE")
     assert status == 405
+
+
+# --- registro de rechazos de auth -------------------------------------------------------------
+
+
+def rejection_logs(caplog):
+    return [r for r in caplog.records if r.levelno == logging.WARNING and "rechazad" in r.message]
+
+
+@pytest.mark.parametrize("view", ROOM_VIEWS)
+@pytest.mark.parametrize(
+    ("bearer", "reason"),
+    [
+        (None, "sin token"),
+        (token(aud="tint:sync"), "audiencia"),
+        (token(aud="tint:sync", exp=int(time.time()) - 10), "audiencia"),
+        (token(aud=["tint:sync", "tint:analytics"]), "varias audiencias"),
+        (token(iss="otro-emisor"), "emisor"),
+        (token(secret="otro-secreto-xxxxxxxxxxxxxxxxxxxxxxx"), "firma"),
+        (token(aud=None), "aud"),
+        (token(exp=int(time.time()) - 10), "expirado"),
+        ("no.es.jwt", "malformado"),
+        (token(role="guest"), "rol"),
+        (token(room_id="otra-sala"), "sala"),
+    ],
+    ids=[
+        "sin-token",
+        "audiencia-ajena",
+        "audiencia-ajena-caducado",
+        "varias-audiencias",
+        "emisor",
+        "firma",
+        "sin-aud",
+        "expirado",
+        "malformado",
+        "rol",
+        "sala",
+    ],
+)
+def test_auth_rejections_are_logged_with_reason_and_route_but_never_the_token(
+    caplog, view, bearer, reason
+):
+    path = room_path(view)
+    with caplog.at_level(logging.WARNING, logger="analytics.api"):
+        response = get(make_api(), path, bearer=bearer)
+    assert response.status in (401, 403)
+    (record,) = rejection_logs(caplog)
+    assert reason in record.message
+    assert path in record.message
+    assert str(response.status) in record.message
+    if bearer:
+        assert bearer not in caplog.text
+        assert bearer.split(".")[-1] not in caplog.text
+
+
+def test_revoked_token_rejection_is_logged(caplog):
+    redis = FakeRedis()
+    redis.keys.add("token:revoked:jti-1")
+    with caplog.at_level(logging.WARNING, logger="analytics.api"):
+        get(make_api(redis=redis), kpis_path(), bearer=token())
+    (record,) = rejection_logs(caplog)
+    assert "revocado" in record.message
+
+
+def test_wrong_admin_password_rejection_is_logged_without_the_password(caplog):
+    api = make_api(repo=FakeReadRepository(overview=overview_data()), admin_password=PASSWORD)
+    with caplog.at_level(logging.WARNING, logger="analytics.api"):
+        get(api, OVERVIEW, bearer="adivinanza-secreta")
+    (record,) = rejection_logs(caplog)
+    assert "contraseña" in record.message and OVERVIEW in record.message
+    assert "adivinanza-secreta" not in caplog.text
+
+
+def test_successful_and_non_auth_errors_are_not_logged_as_rejections(caplog):
+    with caplog.at_level(logging.WARNING, logger="analytics.api"):
+        get(make_api(), kpis_path(), bearer=token())
+        get(make_api(), "/api/v1/rooms/x/raw-events", bearer=token())
+        get(make_api(), kpis_path() + "?x", bearer=token(), method="POST")
+    assert rejection_logs(caplog) == []
