@@ -132,7 +132,7 @@ CORS: `OPTIONS` responde `204` con `Access-Control-Allow-Methods: PUT, DELETE` y
 | `src/net/mute_api` | Decisión pura del REST de silencios y del escenario (404/405/401/403/503 o `MuteCommand`/`StageCommand`). |
 | `src/net/server` | Boost.Beast: `/healthz`, REST de silencios y del escenario con CORS, upgrade, sesiones WebSocket con cola de escritura y keep-alive. Lo que toca Redis corre en un `thread_pool` aparte. |
 | `src/redis/` | `parse_redis_url`, `open_context`, `BlockingClient` (conexión síncrona compartida con un reintento), `RedisRevocationChecker`, `RedisMuteStore`, `RedisRoomStateStore`, `parse_sync_message` y `SyncListener` (`REVOKED` y `ROOM_CLOSED`, reconexión con espera exponencial). |
-| `src/config` | Variables de entorno validadas. |
+| `src/config` | Variables de entorno validadas (falla al arrancar con un `JWT_SECRET` débil o de ejemplo). |
 | `src/main.cpp` | Ensamblado y señales (fuera de la cobertura). |
 
 ## Reglas de Dominio
@@ -175,10 +175,10 @@ Sanitizers: `-DVOICE_SANITIZE=address` o `-DVOICE_SANITIZE=thread`. Cobertura: `
 | :--- | :--- | :--- |
 | `VOICE_CORE_ADDR` | `0.0.0.0:8085` | `host:puerto` o `:puerto`. |
 | `REDIS_URL` | — (obligatoria) | `redis://[:pass@]host[:port][/db]`. |
-| `JWT_SECRET` | — (obligatoria) | El mismo de identity-api. |
+| `JWT_SECRET` | — (obligatoria) | El mismo de identity-api. Se recorta y voice-core **no arranca** (sale con `2` y registra el motivo, nunca el valor) si queda vacío, tiene menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas). |
 | `JWT_ISSUER` | `tint-identity` | Igual a identity-api. |
-| `JWT_AUDIENCE` | `tint:voice` | Audiencia propia de voice-core (ADR 0030): `aud` (string o lista) debe contenerla. Compose le da `tint:voice`. |
-| `JWT_LEGACY_AUDIENCE` | vacío | Transición del ADR 0030: si tiene valor (p. ej. `tint:room`), también se acepta esa audiencia. Vacía = desactivada (falla cerrado). |
+| `JWT_AUDIENCE` | `tint:voice` | Audiencia propia de voice-core (ADR 0030): `aud` (string o lista) debe contenerla. Compose le da `tint:voice`. Definida pero en blanco: no arranca. |
+| `JWT_LEGACY_AUDIENCE` | vacío | Transición del ADR 0030: si tiene valor (p. ej. `tint:room`, se recorta), también se acepta esa audiencia. Vacía o en blanco = desactivada (falla cerrado). |
 | `ALLOWED_ORIGINS` | `localhost:5173,127.0.0.1:5173` | `host[:puerto]` (en compose viene de `VOICE_ALLOWED_ORIGINS`). |
 | `VOICE_MAX_MEMBERS` | `8` | Cupo de la voz por sala (2–16). |
 | `STUN_URLS` | vacío | Se envían en `ice_servers`. |
