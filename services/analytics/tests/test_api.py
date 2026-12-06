@@ -186,6 +186,60 @@ def test_tickets_of_other_services_are_401(foreign_audience):
     assert response.body == {"error": "token inválido"}
 
 
+ROOM_VIEWS = ["kpis", "reactions/heatmap", "timeline"]
+
+
+def room_path(view, room=ROOM):
+    return f"/api/v1/rooms/{room}/{view}"
+
+
+@pytest.mark.parametrize("view", ROOM_VIEWS)
+@pytest.mark.parametrize(
+    "foreign_audience", ["tint:sync", "tint:social", "tint:voice", "tint:stream", "tint:api"]
+)
+def test_expired_foreign_ticket_looks_like_an_invalid_token(view, foreign_audience):
+    # AC1 del ADR 0030: la audiencia se comprueba antes que `exp`; decir "expirado" revelaría
+    # que la firma es válida.
+    bearer = token(aud=foreign_audience, exp=int(time.time()) - 10)
+    response = get(make_api(), room_path(view), bearer=bearer)
+    assert (response.status, response.body) == (401, {"error": "token inválido"})
+
+
+@pytest.mark.parametrize("view", ROOM_VIEWS)
+def test_expired_token_without_audience_looks_like_an_invalid_token(view):
+    bearer = token(aud=None, exp=int(time.time()) - 10)
+    response = get(make_api(), room_path(view), bearer=bearer)
+    assert (response.status, response.body) == (401, {"error": "token inválido"})
+
+
+@pytest.mark.parametrize("view", ROOM_VIEWS)
+def test_token_without_audience_is_401(view):
+    response = get(make_api(), room_path(view), bearer=token(aud=None))
+    assert (response.status, response.body) == (401, {"error": "token inválido"})
+
+
+@pytest.mark.parametrize("view", ROOM_VIEWS)
+def test_expired_token_of_another_issuer_looks_like_an_invalid_token(view):
+    bearer = token(iss="otro-emisor", exp=int(time.time()) - 10)
+    response = get(make_api(), room_path(view), bearer=bearer)
+    assert (response.status, response.body) == (401, {"error": "token inválido"})
+
+
+@pytest.mark.parametrize("view", ROOM_VIEWS)
+def test_expired_own_ticket_is_401_expired(view):
+    response = get(make_api(), room_path(view), bearer=token(exp=int(time.time()) - 10))
+    assert (response.status, response.body) == (401, {"error": "token expirado"})
+
+
+@pytest.mark.parametrize("exp", ["mañana", True, None])
+def test_non_numeric_exp_is_401(exp):
+    claims = {"room_id": ROOM, "role": "host", "jti": "j", "iss": ISSUER, "aud": AUDIENCE}
+    if exp is not None:
+        claims["exp"] = exp
+    bearer = jwt.encode(claims, SECRET, algorithm="HS256")
+    assert get(make_api(), kpis_path(), bearer=bearer).status == 401
+
+
 @pytest.mark.parametrize(
     "foreign_audience", ["tint:sync", "tint:social", "tint:voice", "tint:stream", "tint:api"]
 )
