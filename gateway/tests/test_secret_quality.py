@@ -34,7 +34,6 @@ def base_env() -> dict[str, str]:
         "MINIO_ROOT_PASSWORD": "minio-password",
         "MINIO_BUCKET": "tint-media",
         "JWT_ISSUER": "identity-api",
-        "JWT_AUDIENCE": "tint:api",
         "FIREBASE_PROJECT_ID": "demo-tint",
         "MONGO_ROOT_PASSWORD": "root",
         "MONGO_URI": "mongodb://mongo",

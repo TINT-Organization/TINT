@@ -44,6 +44,14 @@ class ServiceAudienceTransitionTests(unittest.TestCase):
         env = self.services["identity-api"]["environment"]
         self.assertEqual(env["SERVICE_TICKET_TTL_SECONDS"], "${SERVICE_TICKET_TTL_SECONDS:-600}")
 
+    def test_env_example_has_no_shared_audience(self):
+        # Cada servicio recibe su audiencia literal en Compose; una JWT_AUDIENCE global (tint:room)
+        # ya no la lee nadie y solo confunde a los scripts que firman con la del .env.
+        self.assertNotRegex(self.env_example, r"(?m)^JWT_AUDIENCE=")
+        self.assertNotIn("tint:room", self.env_example)
+        command = " ".join(str(part) for part in self.services["env-check"]["command"])
+        self.assertNotIn("JWT_AUDIENCE", command)
+
     def test_new_variables_are_documented_in_env_example(self):
         self.assertRegex(self.env_example, r"(?m)^JWT_LEGACY_AUDIENCE=$")
         self.assertIn("SERVICE_TICKET_TTL_SECONDS=600", self.env_example)
