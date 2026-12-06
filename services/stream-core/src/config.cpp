@@ -1,14 +1,17 @@
 #include "config.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cctype>
 #include <charconv>
 
 namespace stream {
 namespace {
 
 std::string trim(std::string_view s) {
-  const auto begin = s.find_first_not_of(" \t");
+  const auto begin = s.find_first_not_of(" \t\r\n");
   if (begin == std::string_view::npos) return {};
-  const auto end = s.find_last_not_of(" \t");
+  const auto end = s.find_last_not_of(" \t\r\n");
   return std::string(s.substr(begin, end - begin + 1));
 }
 
@@ -18,6 +21,22 @@ std::optional<T> parse_number(std::string_view s) {
   auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
   if (ec != std::errc{} || ptr != s.data() + s.size() || s.empty()) return std::nullopt;
   return value;
+}
+
+// Escenario 4: con un secreto vacío, corto o de ejemplo cualquiera puede firmar tickets.
+// El motivo nunca incluye el valor.
+std::optional<std::string> weak_secret_reason(const std::string& secret) {
+  if (secret.empty()) return "JWT_SECRET es obligatoria (la misma de identity-api)";
+  if (secret.size() < kMinJwtSecretBytes)
+    return "JWT_SECRET debe tener al menos " + std::to_string(kMinJwtSecretBytes) + " bytes";
+  std::string lower(secret);
+  std::ranges::transform(lower, lower.begin(),
+                         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  for (std::string_view placeholder :
+       std::array<std::string_view, 3>{"change-in-prod", "change-me", "changeme"})
+    if (lower.find(placeholder) != std::string::npos)
+      return "JWT_SECRET es un valor de ejemplo: genera uno propio";
+  return std::nullopt;
 }
 
 }  // namespace
@@ -44,7 +63,8 @@ std::expected<Config, std::string> load_config(const EnvLookup& env) {
     return std::nullopt;
   };
 
-  if (auto e = required("JWT_SECRET", cfg.jwt_secret, "la misma de identity-api")) return std::unexpected(*e);
+  cfg.jwt_secret = trim(get("JWT_SECRET"));
+  if (auto reason = weak_secret_reason(cfg.jwt_secret)) return std::unexpected(*reason);
   if (auto e = required("REDIS_URL", cfg.redis_url, "revocación y estado de la sala: falla cerrado"))
     return std::unexpected(*e);
   if (auto e = required("STREAM_PUBLIC_IP", cfg.public_ip, "se anuncia en el candidato ICE"))
@@ -70,8 +90,12 @@ std::expected<Config, std::string> load_config(const EnvLookup& env) {
     cfg.udp_port = *port;
   }
   if (auto v = get("JWT_ISSUER"); !v.empty()) cfg.jwt_issuer = v;
-  if (auto v = get("JWT_AUDIENCE"); !v.empty()) cfg.jwt_audience = v;
-  cfg.jwt_legacy_audience = get("JWT_LEGACY_AUDIENCE");
+  // Sin la variable vale la audiencia propia; definida pero en blanco es un error de despliegue.
+  if (auto v = env("JWT_AUDIENCE")) {
+    cfg.jwt_audience = trim(*v);
+    if (cfg.jwt_audience.empty()) return std::unexpected("JWT_AUDIENCE está definida pero vacía");
+  }
+  cfg.jwt_legacy_audience = trim(get("JWT_LEGACY_AUDIENCE"));
 
   auto origins = get("ALLOWED_ORIGINS");
   cfg.allowed_origins = split_csv(origins.empty() ? "localhost:5173,127.0.0.1:5173" : origins);

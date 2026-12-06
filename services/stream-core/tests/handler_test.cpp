@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "support/capture_log.hpp"
 #include "support/fakes.hpp"
 #include "support/jwt.hpp"
 #include "support/sdp_fixtures.hpp"
@@ -171,4 +172,32 @@ TEST(IceLinkHeaders, EscapesCredentials) {
   ASSERT_EQ(links.size(), 1u);
   EXPECT_EQ(links[0], R"(<turn:a:3478>; rel="ice-server"; username="1:guest:\"x\""; credential="c\\d"; )"
                       R"(credential-type="password")");
+}
+
+// Escenario 4: cada token rechazado deja un warn con motivo, ruta y sala; nunca el token.
+TEST_F(HandlerTest, LogsTokenRejectionsWithoutTheToken) {
+  auto claims = guest_claims();
+  claims["aud"] = "tint:voice";
+  auto r = whep();
+  const std::string token = sign_jwt(claims);
+  r.authorization = "Bearer " + token;
+  CaptureLog log;
+  auto res = run(r);
+  EXPECT_EQ(res.status, 401);
+  const std::string out = log.str();
+  EXPECT_NE(out.find(R"("level":"warn")"), std::string::npos) << out;
+  EXPECT_NE(out.find(R"("message":"token rechazado")"), std::string::npos) << out;
+  EXPECT_NE(out.find(R"("reason":"wrong audience")"), std::string::npos) << out;
+  EXPECT_NE(out.find(R"("route":"/api/v1/stream/rooms/{room_id}/whep")"), std::string::npos) << out;
+  EXPECT_NE(out.find(R"("method":"POST")"), std::string::npos) << out;
+  EXPECT_NE(out.find(R"("room_id":"room-1")"), std::string::npos) << out;
+  EXPECT_EQ(out.find(token), std::string::npos) << "nunca se registra el token";
+  EXPECT_EQ(out.find(token.substr(token.rfind('.') + 1)), std::string::npos) << "ni su firma";
+  EXPECT_EQ(json::parse(res.body)["error"], "UNAUTHORIZED") << "la respuesta no revela el motivo";
+}
+
+TEST_F(HandlerTest, DoesNotLogAuthorizedRequests) {
+  CaptureLog log;
+  EXPECT_EQ(run(whep()).status, 201);
+  EXPECT_EQ(log.str().find("token rechazado"), std::string::npos) << log.str();
 }

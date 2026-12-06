@@ -3,10 +3,29 @@
 #include <algorithm>
 #include <cctype>
 
+#include "log/log.hpp"
+
 namespace stream::http {
 namespace {
 
 using nlohmann::json;
+
+std::string_view method_name(Method method) {
+  switch (method) {
+    case Method::Get:
+      return "GET";
+    case Method::Post:
+      return "POST";
+    case Method::Patch:
+      return "PATCH";
+    case Method::Delete:
+      return "DELETE";
+    case Method::Options:
+      return "OPTIONS";
+    default:
+      return "OTHER";
+  }
+}
 
 std::string lower(std::string_view s) {
   std::string out(s);
@@ -101,10 +120,17 @@ Response Handler::handle(const Request& request) {
 
   DecisionContext ctx{deps_.verifier,        deps_.revocation,  deps_.rooms,  deps_.service,
                       deps_.allowed_origins, deps_.max_viewers, deps_.now_s()};
-  Decision decision = decide(request, ctx);
+  std::optional<AuthRejection> rejection;
+  Decision decision = decide(request, ctx, &rejection);
   Response response;
 
   if (auto* p = std::get_if<Problem>(&decision)) {
+    // Escenario 4: rastro de cada token rechazado (motivo, ruta, método y sala); nunca el token.
+    if (rejection)
+      logging::warn("token rechazado", {{"reason", rejection->reason},
+                                        {"route", rejection->route},
+                                        {"method", method_name(request.method)},
+                                        {"room_id", rejection->room_id}});
     response = problem_response(*p);
   } else {
     const Command& cmd = std::get<Command>(decision);

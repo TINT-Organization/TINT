@@ -25,7 +25,7 @@ Documento de dominio: [docs/dominio-transmision.md](../../docs/dominio-transmisi
 - ❌ **No transcodifica ni decodifica.** Recibe VP8 y Opus y los reenvía tal cual.
 - ❌ **No escribe `rooms.status`.** Al vencer la gracia llama a `POST /api/v1/internal/rooms/{id}/disable` de identity-api, que es la dueña del estado (ADR 0019).
 - ❌ No lee PostgreSQL. Autoriza con el JWT y Redis.
-- **Audiencia propia** ([ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)): el JWT HS256 de WHIP/WHEP (`/api/v1/stream/...`) debe llevar `aud` `tint:stream` (string o lista; ticket `stream`). Un ticket de otro servicio (`tint:sync`, `tint:voice`, …) es un token inválido más: `401 UNAUTHORIZED`. Durante la transición también se acepta `JWT_LEGACY_AUDIENCE` si tiene valor; vacía queda desactivada (falla cerrado). El cliente de identity-api (`src/identity`) no usa JWT: llama al interno con `X-Internal-Token`.
+- **Audiencia propia** ([ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)): el JWT HS256 de WHIP/WHEP (`/api/v1/stream/...`) debe llevar `aud` `tint:stream` (string o lista de un solo elemento; ticket `stream`). Un ticket de otro servicio (`tint:sync`, `tint:voice`, …) es un token inválido más: `401 UNAUTHORIZED`. Durante la transición también se acepta `JWT_LEGACY_AUDIENCE` si tiene valor; vacía queda desactivada (falla cerrado). El cliente de identity-api (`src/identity`) no usa JWT: llama al interno con `X-Internal-Token`.
 - ❌ Nunca expone el `jti` ni datos de otros viewers.
 - ✅ Lee `room:{id}:sync` **solo** para `REVOKED` y `ROOM_CLOSED`. Publica en `room:{id}:stream` (`STREAM_STARTED`/`STREAM_ENDED`), que consume social-core.
 
@@ -50,8 +50,8 @@ La tabla completa de rutas y respuestas está en [dominio-transmision §3](../..
 ## Estructura
 | Ruta | Rol | ¿Puro? |
 | :--- | :--- | :--- |
-| `src/http/request_decision` | Tabla de decisión de WHIP/WHEP. | ✅ |
-| `src/http/handler` | Respuestas: `201` + `Location` + `Link rel="ice-server"`, CORS y rutas internas. | ✅ (con fakes) |
+| `src/http/request_decision` | Tabla de decisión de WHIP/WHEP; devuelve además el motivo de un rechazo de autorización (`AuthRejection`) sin escribir logs. | ✅ |
+| `src/http/handler` | Respuestas: `201` + `Location` + `Link rel="ice-server"`, CORS y rutas internas; registra los tokens rechazados. | ✅ (con fakes) |
 | `src/sdp/offer_inspect`, `src/sdp/munge` | Lectura de la oferta y correcciones de la respuesta (rid `recv`, IP pública, Opus estéreo, start-bitrate, `goog-remb`). | ✅ |
 | `src/rtp/{packet,vp8,rtcp}` | Cabeceras RTP y extensiones, descriptor VP8 y RTCP (RR/SR/NACK/PLI/FIR/REMB). | ✅ |
 | `src/sfu/stream_state` | Ciclo de vida con reloj inyectado. | ✅ |
@@ -115,13 +115,13 @@ make e2e-stream
 | `STREAM_MAX_VIEWERS` | `50` | Cupo por sala (1–50). El viewer siguiente recibe `409 ROOM_FULL`. |
 | `STREAM_HOST_GRACE_S` | `60` | Gracia del host (10–300 s). |
 | `REDIS_URL` | — (obligatoria) | Revocación y estado de la sala. |
-| `JWT_SECRET` / `JWT_ISSUER` | — / `tint-identity` | Iguales a los de identity-api. |
-| `JWT_AUDIENCE` | `tint:stream` | Audiencia propia de stream-core (ADR 0030): `aud` (string o lista) debe contenerla. Compose le da `tint:stream`. |
-| `JWT_LEGACY_AUDIENCE` | vacío | Transición del ADR 0030: si tiene valor (p. ej. `tint:room`), también se acepta esa audiencia. Vacía = desactivada (falla cerrado). |
+| `JWT_SECRET` / `JWT_ISSUER` | — / `tint-identity` | Iguales a los de identity-api. `JWT_SECRET` se recorta y stream-core **no arranca** (sale con `2` y registra el motivo, nunca el valor) si queda vacío, tiene menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas). |
+| `JWT_AUDIENCE` | `tint:stream` | Audiencia propia de stream-core (ADR 0030): `aud` debe ser ese string o una lista con **un solo** elemento igual (una lista con varias audiencias se rechaza). Compose le da `tint:stream`. Definida pero en blanco: no arranca. |
+| `JWT_LEGACY_AUDIENCE` | vacío | Transición del ADR 0030: si tiene valor (p. ej. `tint:room`, se recorta), también se acepta esa audiencia. Vacía o en blanco = desactivada (falla cerrado). |
 | `ALLOWED_ORIGINS` | `localhost:5173,127.0.0.1:5173` | `host[:puerto]`. En compose viene de `STREAM_ALLOWED_ORIGINS`. |
 | `IDENTITY_API_URL` / `INTERNAL_API_SECRET` | — (obligatorias) | Para `POST /api/v1/internal/rooms/{id}/disable` con `X-Internal-Token`. |
 | `STUN_URLS` / `TURN_URLS` / `TURN_SECRET` / `TURN_TTL_SECONDS` | vacío / vacío / vacío / `3600` | Se entregan al cliente en `Link` y en `/ice-servers` (REST API de TURN, igual que voice-core). |
-| `LOG_LEVEL` | `info` | Nivel mínimo de log (`debug`, `info`, `warn`, `error`). Logs JSON a stdout (ADR 0021). |
+| `LOG_LEVEL` | `info` | Nivel mínimo de log (`debug`, `info`, `warn`, `error`). Logs JSON a stdout (ADR 0021). Cada token rechazado (401/403 de autorización en `/api/v1/stream/*`) deja un `warn` `"token rechazado"` con `reason`, `route` (plantilla), `method` y `room_id`; nunca el token. |
 
 ## Limitaciones conocidas
 - **Una réplica.** Salas y sesiones viven en memoria.
