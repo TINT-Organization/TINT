@@ -146,7 +146,7 @@ Todos los mensajes son JSON con `event_id`, `type`, `room_id`, `position_ms`, `o
 ## Arquitectura interna
 | Paquete | Responsabilidad |
 | :--- | :--- |
-| `internal/config` | Configuración desde el entorno (`getenv` inyectable). |
+| `internal/config` | Configuración desde el entorno (`lookup` inyectable, `os.LookupEnv`); falla rápido con secretos inseguros. |
 | `internal/syncevent` | Contrato `Event`, tipos, códigos de error, validación y claves Redis. |
 | `internal/master` | Reloj Maestro puro (sin I/O): ancla, `PositionAt`, `Apply`. |
 | `internal/drift` | EWMA del RTT y decisión de corrección (`rate`/`seek`). |
@@ -177,9 +177,9 @@ Todos los mensajes son JSON con `event_id`, `type`, `room_id`, `position_ms`, `o
 | :--- | :--- | :--- |
 | `SYNC_CORE_ADDR` | `:8080` | Dirección de escucha HTTP. |
 | `REDIS_URL` | `redis://localhost:6379` | Redis de estado, Pub/Sub y streams. |
-| `JWT_SECRET` | — (**obligatoria**) | Secreto HS256; debe ser el mismo de identity-api. Sin él el servicio no arranca. |
+| `JWT_SECRET` | — (**obligatoria**) | Secreto HS256; debe ser el mismo de identity-api. El servicio no arranca (sale con código ≠ 0 y registra el motivo, nunca el valor) si, recortado, está vacío, mide menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas). |
 | `JWT_ISSUER` | `tint-identity` | `iss` esperado. |
-| `JWT_AUDIENCE` | `tint:room` | Audiencia propia de sync-core; Compose le da `tint:sync` (ADR 0030). |
+| `JWT_AUDIENCE` | `tint:sync` | Audiencia propia de sync-core (ADR 0030); nunca `tint:room` por defecto. Definida pero vacía, el servicio no arranca. |
 | `JWT_LEGACY_AUDIENCE` | vacía | Audiencia legada aceptada además de la propia durante la transición de ADR 0030 (`tint:room`). Vacía = desactivada: solo se acepta `JWT_AUDIENCE`. |
 | `ALLOWED_ORIGINS` | `localhost:5173,127.0.0.1:5173` | Patrones de host permitidos en el handshake, separados por coma. |
 | `ROOM_TTL` | `12h` | Periodo de gracia de la sala (duración Go, positiva). |

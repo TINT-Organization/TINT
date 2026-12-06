@@ -71,7 +71,7 @@ flowchart LR
 
 | Paquete | Responsabilidad | Archivo principal |
 | :--- | :--- | :--- |
-| `internal/config` | Lee el entorno con un `getenv` inyectable; exige `JWT_SECRET` y valida `ROOM_TTL` y `CONTROL_HANDOFF_AFTER`. | [`config.go`](internal/config/config.go) |
+| `internal/config` | Lee el entorno con un `lookup` inyectable (`os.LookupEnv`); falla rápido con un `JWT_SECRET` vacío, corto o de ejemplo o con `JWT_AUDIENCE` vacía, y valida `ROOM_TTL` y `CONTROL_HANDOFF_AFTER`. | [`config.go`](internal/config/config.go) |
 | `internal/server` | Arma las dependencias (Redis, bus, telemetría, store, hub) y expone `GET /healthz`, `GET /ws/sync` y `GET /metrics`. Apagado ordenado. | [`server.go`](internal/server/server.go) |
 | `internal/ws` | Handshake: valida query, token, revocación y sala deshabilitada; hace el upgrade y cierra con `4001`/`4003`/`4010` en los casos terminales. Una goroutine lectora y una escritora por conexión. | [`handler.go`](internal/ws/handler.go) |
 | `internal/auth` | Verifica tokens HS256 (`iss`, `aud` propia o legada —string o lista—, `exp`, `room_id`, rol) y distingue "expirado pero bien firmado" (`ErrTokenExpired`). | [`auth.go`](internal/auth/auth.go) |
@@ -375,7 +375,7 @@ Cada transición incrementa `version`, el orden total de la sala. Los clientes d
 
 - **Deduplicación por `event_id`:** el script CAS rechaza un `event_id` ya aplicado (`DUP`) durante 1 min; el reintento recibe `ACK{duplicate: true}` sin cambiar ni difundir el estado. El broadcast conserva el `event_id` del emisor, así los clientes y social-core pueden deduplicar.
 - **Conflictos entre réplicas:** el CAS por `version` detecta escrituras ajenas; se reintenta con espera aleatoria (≤ 4 ms) hasta 50 veces y se cuenta en `sync_store_conflicts_total`.
-- **Reloj inyectado:** `Hub.now` (por defecto `time.Now`) y `Verifier.now` se reemplazan en las pruebas; `config.Load` recibe `getenv`. `received_at` lo sella siempre el servidor, nunca el cliente.
+- **Reloj inyectado:** `Hub.now` (por defecto `time.Now`) y `Verifier.now` se reemplazan en las pruebas; `config.Load` recibe `lookup` (`os.LookupEnv`). `received_at` lo sella siempre el servidor, nunca el cliente.
 - **Apagado:** `http.Server.Shutdown` no espera a los WebSockets; los clientes reconectan y reciben `STATE` desde Redis en otra réplica.
 
 ## 6. Configuración
@@ -386,9 +386,9 @@ Fuente: [`internal/config/config.go`](internal/config/config.go), [`docker-compo
 | :--- | :--- | :--- |
 | `SYNC_CORE_ADDR` | `:8080` | Dirección de escucha HTTP. |
 | `REDIS_URL` | `redis://localhost:6379` | Redis de estado, Pub/Sub y streams. Debe responder al `PING` de arranque (3 s). |
-| `JWT_SECRET` | — (obligatoria) | Secreto HS256 compartido con identity-api. Sin él no arranca. |
+| `JWT_SECRET` | — (obligatoria) | Secreto HS256 compartido con identity-api. No arranca si, recortado, está vacío, mide menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas); el log dice el motivo, nunca el valor. |
 | `JWT_ISSUER` | `tint-identity` | `iss` esperado. |
-| `JWT_AUDIENCE` | `tint:room` | Audiencia propia (`tint:sync` en Compose, ADR 0030). |
+| `JWT_AUDIENCE` | `tint:sync` | Audiencia propia (ADR 0030). Definida pero vacía, no arranca. |
 | `JWT_LEGACY_AUDIENCE` | vacía | Audiencia legada aceptada durante la transición (`tint:room`); vacía = desactivada. |
 | `ALLOWED_ORIGINS` | `localhost:5173,127.0.0.1:5173` | Patrones de host permitidos en el handshake. En docker compose se toma de `SYNC_ALLOWED_ORIGINS`. |
 | `ROOM_TTL` | `12h` | Periodo de gracia de la sala (duración Go positiva). |
@@ -406,7 +406,7 @@ docker compose up -d redis sync-core      # ws://localhost:8083/ws/sync
 # En local con go run
 docker compose up -d redis
 cd services/sync-core
-JWT_SECRET=dev-secret-change-in-prod SYNC_CORE_ADDR=:8083 go run .
+JWT_SECRET=$(openssl rand -hex 32) SYNC_CORE_ADDR=:8083 go run .
 curl localhost:8083/healthz
 ```
 
