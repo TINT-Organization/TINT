@@ -19,7 +19,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -172,12 +171,16 @@ def wait_for_health(container: str, expected: str = "healthy", timeout_s: float 
 
 
 def ensure_env_file() -> None:
+    # La plantilla trae los secretos vacíos (ADR 0030) y env-check los rechaza: env_sync crea o
+    # completa .env y los genera al azar, igual que make up.
     env_file = ROOT / ".env"
-    if not env_file.exists():
-        example = ROOT / ".env.example"
-        if example.exists():
-            print("==> Copiando .env.example a .env para el smoke test")
-            shutil.copyfile(example, env_file)
+    example = ROOT / ".env.example"
+    if example.exists():
+        print("==> Sincronizando .env desde .env.example (scripts/env_sync.py)")
+        subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "env_sync.py"), str(env_file), str(example)],
+            check=True,
+        )
 
 
 def verify_ac1_healthz(target_services: set[str]) -> list[str]:

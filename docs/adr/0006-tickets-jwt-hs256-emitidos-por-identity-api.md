@@ -61,7 +61,7 @@ sequenceDiagram
 - La web pide un sync-ticket en cada (re)conexión y debe renovar el ID token de Firebase (`onIdTokenChanged`, bug B9).
 
 **Riesgos**
-- Un `JWT_SECRET` débil o filtrado compromete todas las salas. `.env.example` trae `dev-secret-change-in-prod`.
+- Un `JWT_SECRET` débil o filtrado compromete todas las salas. Desde el escenario 4 ([ADR 0030](0030-tickets-por-servicio-minimo-privilegio.md)) la plantilla lo trae vacío, `make env-sync` lo genera al azar y `env-check` y los servicios rechazan valores de ejemplo o de menos de 32 bytes.
 - La lección "**Nunca confíes en un token sin verificar su firma**, ni como respaldo" nació aquí: social-core aceptaba ID tokens de Firebase falsificados (bug B3, `fe43c81`).
 - Los guest tokens sí son revocables, pero necesitan un mecanismo aparte ([ADR 0007](0007-revocacion-por-clave-redis-y-cierre-4001.md)).
 
