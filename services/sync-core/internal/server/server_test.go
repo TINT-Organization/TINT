@@ -102,8 +102,11 @@ func TestInternalEventStartAndStop(t *testing.T) {
 	}
 }
 
-func env(m map[string]string) func(string) string {
-	return func(k string) string { return m[k] }
+// testSecret tiene 32 bytes y ningún marcador de secreto de ejemplo.
+const testSecret = "k8Vq2pLm9Xw4Rt7Yz1Bn6Hc3Jd5Fg0Sa"
+
+func env(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
 }
 
 func TestRunFailsFast(t *testing.T) {
@@ -114,9 +117,12 @@ func TestRunFailsFast(t *testing.T) {
 		want error
 	}{
 		{"sin JWT_SECRET", map[string]string{}, config.ErrMissingSecret},
-		{"REDIS_URL inválida", map[string]string{"JWT_SECRET": "x", "REDIS_URL": "nope://"}, nil},
-		{"Redis inalcanzable", map[string]string{"JWT_SECRET": "x", "REDIS_URL": "redis://127.0.0.1:1"}, nil},
-		{"dirección inválida", map[string]string{"JWT_SECRET": "x", "REDIS_URL": "redis://" + mr.Addr(), "SYNC_CORE_ADDR": "invalid-addr"}, nil},
+		{"JWT_SECRET corto", map[string]string{"JWT_SECRET": "x", "REDIS_URL": "redis://" + mr.Addr()}, config.ErrWeakSecret},
+		{"JWT_SECRET de ejemplo", map[string]string{"JWT_SECRET": "tint-dev-secret-change-in-prod-0123456789", "REDIS_URL": "redis://" + mr.Addr()}, config.ErrWeakSecret},
+		{"JWT_AUDIENCE vacía", map[string]string{"JWT_SECRET": testSecret, "JWT_AUDIENCE": " ", "REDIS_URL": "redis://" + mr.Addr()}, config.ErrEmptyAudience},
+		{"REDIS_URL inválida", map[string]string{"JWT_SECRET": testSecret, "REDIS_URL": "nope://"}, nil},
+		{"Redis inalcanzable", map[string]string{"JWT_SECRET": testSecret, "REDIS_URL": "redis://127.0.0.1:1"}, nil},
+		{"dirección inválida", map[string]string{"JWT_SECRET": testSecret, "REDIS_URL": "redis://" + mr.Addr(), "SYNC_CORE_ADDR": "invalid-addr"}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -143,7 +149,7 @@ func TestRunServesAndShutsDownGracefully(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, env(map[string]string{"JWT_SECRET": "x", "REDIS_URL": "redis://" + mr.Addr(), "SYNC_CORE_ADDR": addr}))
+		done <- Run(ctx, env(map[string]string{"JWT_SECRET": testSecret, "REDIS_URL": "redis://" + mr.Addr(), "SYNC_CORE_ADDR": addr}))
 	}()
 
 	deadline := time.Now().Add(3 * time.Second)
