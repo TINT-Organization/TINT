@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 | :--- | :--- |
-| **Estado** | Propuesta |
+| **Estado** | Aceptada (2026-12-06) |
 | **Fecha** | 2026-11-02 |
 | **Dominios afectados** | social-core, Infraestructura |
 
