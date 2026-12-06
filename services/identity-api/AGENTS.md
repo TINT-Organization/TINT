@@ -136,7 +136,7 @@ Middlewares: `requireAuthHost`, `requireRoomOwner` (no filtra por estado de la s
 1. **Contratos compartidos:** los claims de los tokens, la clave `token:revoked:{jti}` y el payload `REVOKED` son contratos con sync-core. Cualquier cambio se coordina y se documenta.
 2. **Falla cerrado:** si no se puede comprobar una revocación (BD o Redis caídos), responde 503; nunca aceptes el token por defecto.
 3. **Tokens sin firma:** `alg: none` solo se acepta en modo Firebase Auth Emulator (`isAuthEmulatorEnabled`), y ese modo impide el arranque con `NODE_ENV=production` o un proyecto no `demo-*`. No añadas otro camino que acepte tokens sin verificar la firma.
-4. **Secretos:** `JWT_SECRET` debe coincidir con el de sync-core. Nunca lo subas al repo; usa `.env` local.
+4. **Secretos:** `JWT_SECRET` debe coincidir con el de sync-core. Nunca lo subas al repo; usa `.env` local. Sin un `JWT_SECRET` válido (≥ 32 bytes, no de ejemplo) el servicio no arranca.
 5. **Migraciones:** todo cambio de `src/db/schema.ts` va acompañado de su migración generada con `npx drizzle-kit generate`, commiteada junto con `migrations/meta`.
 6. **Dependencias inyectables:** Redis (`setRedisClient`), el firmado (`setMediaSigner`), el bucket (`setMediaStore`: `stat`/`remove`) y los repos se reemplazan por dobles en las pruebas. Las pruebas no dependen de Postgres, Redis ni MinIO reales.
 7. **TDD:** prueba primero (supertest para rutas y mocks de repos). Cobertura mínima **85 %** (`vitest.config.ts`).
@@ -151,8 +151,9 @@ Middlewares: `requireAuthHost`, `requireRoomOwner` (no filtra por estado de la s
 | `FIREBASE_PROJECT_ID` | — (**obligatoria**) | `iss`/`aud` de los ID tokens |
 | `FIREBASE_AUTH_EMULATOR_HOST` | — (compose dev: `firebase-auth-emulator:9099`) | **Solo desarrollo.** Activa el modo emulador: acepta ID tokens `alg: none` (firma vacía) con `iss`/`aud`/`exp`/`sub` válidos. Falla cerrado: el proceso no arranca con `NODE_ENV=production` ni con un `FIREBASE_PROJECT_ID` sin prefijo `demo-` ([ADR 0024](../../docs/adr/0024-login-local-con-firebase-auth-emulator.md)) |
 | `NODE_ENV` | `development` (imagen: `production`; compose dev: `development`) | `production` prohíbe el modo emulador |
-| `JWT_SECRET` / `JWT_ISSUER` | `dev-secret-change-in-prod` / `tint-identity` | Iguales en todos los servicios que verifican HS256 |
-| `JWT_AUDIENCE` | `tint:api` | Audiencia propia de identity-api (REST y guest token). Cada servicio tiene la suya (ADR 0030) |
+| `JWT_SECRET` | — (**obligatorio**) | Igual en todos los servicios que verifican HS256. Genéralo con `openssl rand -hex 32`. **Falla rápido** en todo `NODE_ENV` (también en tests): el proceso no arranca (sale con código 1 y registra el motivo, nunca el valor) si tras `trim` está vacío, mide menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas) |
+| `JWT_ISSUER` | `tint-identity` | Igual en todos los servicios que verifican HS256 |
+| `JWT_AUDIENCE` | `tint:api` | Audiencia propia de identity-api (REST y guest token). Cada servicio tiene la suya (ADR 0030). Vacía → no arranca |
 | `JWT_LEGACY_AUDIENCE` | — (vacía = desactivada) | **Transición de ADR 0030** (`.env.example`: `tint:room`). Con valor, los verificadores la aceptan además de la propia y se emiten con ella el guest token, el sync-ticket y el analytics-ticket. Vacía: falla cerrado |
 | `GUEST_TOKEN_TTL_HOURS` | `4` | Vida del guest token |
 | `INVITATION_DEFAULT_TTL_HOURS` | `24` | Vida de una invitación |

@@ -1,5 +1,23 @@
 import { z } from 'zod';
-import { LOG_LEVELS } from '../logging.js';
+import { LOG_LEVELS, logger } from '../logging.js';
+
+/** Longitud mínima de `JWT_SECRET` en bytes (HS256: al menos el tamaño del hash). */
+export const MIN_JWT_SECRET_BYTES = 32;
+/** Fragmentos de los secretos de ejemplo: con uno de ellos, el proceso no arranca. */
+const PLACEHOLDER_SECRET = /change-in-prod|change-me|changeme/i;
+
+/**
+ * Motivo por el que `JWT_SECRET` no sirve, o `null` si es válido. Nunca incluye el valor.
+ */
+export function jwtSecretProblem(raw: string | undefined): string | null {
+  const secret = (raw ?? '').trim();
+  if (secret === '') return 'JWT_SECRET es obligatorio (genera uno con `openssl rand -hex 32`)';
+  if (Buffer.byteLength(secret, 'utf8') < MIN_JWT_SECRET_BYTES) {
+    return `JWT_SECRET debe tener al menos ${MIN_JWT_SECRET_BYTES} bytes`;
+  }
+  if (PLACEHOLDER_SECRET.test(secret)) return 'JWT_SECRET es un valor de ejemplo: genera uno con `openssl rand -hex 32`';
+  return null;
+}
 
 const envSchema = z.object({
   IDENTITY_API_PORT: z.string().default('8081'),
@@ -19,14 +37,20 @@ const envSchema = z.object({
   AUTH_PROVIDER: z.enum(['firebase']).default('firebase'),
   JWT_ISSUER: z.string().default('tint-identity'),
   // Audiencia propia de identity-api (REST y guest token). Cada servicio tiene la suya (ADR 0030).
-  JWT_AUDIENCE: z.string().default('tint:api'),
+  JWT_AUDIENCE: z.string().trim().min(1, 'JWT_AUDIENCE no puede estar vacía').default('tint:api'),
   // Transición de ADR 0030: audiencia legada (`tint:room`) que se acepta además de la propia.
   // Vacía o sin valor = desactivada (falla cerrado).
   JWT_LEGACY_AUDIENCE: z.preprocess(
     (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
     z.string().optional(),
   ),
-  JWT_SECRET: z.string().default('dev-secret-change-in-prod'),
+  // Sin valor por defecto (escenario 4): vacío, corto o de ejemplo impide el arranque en todo NODE_ENV.
+  JWT_SECRET: z.string({ required_error: 'JWT_SECRET es obligatorio (genera uno con `openssl rand -hex 32`)' }).superRefine(
+    (value, ctx) => {
+      const problem = jwtSecretProblem(value);
+      if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
+    },
+  ),
   GUEST_TOKEN_TTL_HOURS: z.string().default('4'),
   INVITATION_DEFAULT_TTL_HOURS: z.string().default('24'),
   SYNC_TICKET_TTL_SECONDS: z.coerce.number().int().positive().default(600),
@@ -83,4 +107,32 @@ export function parseEnv(source: Record<string, string | undefined>) {
 
 export type Env = ReturnType<typeof parseEnv>;
 
-export const env: Env = parseEnv(process.env);
+interface LoadEnvDeps {
+  exit: (code: number) => never;
+  log: (message: string, fields: Record<string, unknown>) => void;
+}
+
+/**
+ * Valida el entorno al arrancar. Falla rápido: con una configuración inválida registra el motivo
+ * (variable y mensaje, nunca el valor) y termina el proceso con código 1.
+ */
+export function loadEnv(
+  source: Record<string, string | undefined>,
+  deps: LoadEnvDeps = {
+    exit: (code) => process.exit(code),
+    log: (message, fields) => logger.error(message, fields),
+  },
+): Env {
+  try {
+    return parseEnv(source);
+  } catch (err) {
+    const issues =
+      err instanceof z.ZodError
+        ? err.issues.map((issue) => ({ variable: issue.path.join('.'), reason: issue.message }))
+        : [{ variable: 'unknown', reason: (err as Error)?.message ?? String(err) }];
+    deps.log('identity-api: configuración inválida, no arranca', { issues });
+    return deps.exit(1);
+  }
+}
+
+export const env: Env = loadEnv(process.env);
