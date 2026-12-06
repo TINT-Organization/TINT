@@ -98,8 +98,11 @@ type guestPayload struct {
 	Exp    int64           `json:"exp"`
 }
 
-// hasAudience acepta aud como texto o arreglo de textos (RFC 7519 §4.1.3) si
-// alguno es una de las audiencias aceptadas. Una aceptada vacía nunca vale.
+// hasAudience acepta aud como texto o arreglo de un solo texto (RFC 7519
+// §4.1.3) si es una de las audiencias aceptadas. ADR 0030 descartó los
+// tickets con varias audiencias (uno robado abriría varios servicios) e
+// identity-api emite siempre un solo valor: un arreglo de más de un elemento
+// se rechaza aunque contenga la propia. Una aceptada vacía nunca vale.
 func hasAudience(raw json.RawMessage, accepted ...string) bool {
 	var many []string
 	var one string
@@ -108,19 +111,30 @@ func hasAudience(raw json.RawMessage, accepted ...string) bool {
 	} else if json.Unmarshal(raw, &many) != nil {
 		return false
 	}
-	for _, a := range many {
-		for _, want := range accepted {
-			if want != "" && a == want {
-				return true
-			}
+	if len(many) != 1 {
+		return false
+	}
+	for _, want := range accepted {
+		if want != "" && many[0] == want {
+			return true
 		}
 	}
 	return false
 }
 
+// validRole indica si el rol es uno de los que emite identity-api.
+func validRole(role string) bool {
+	switch role {
+	case "host", "cohost", "participant":
+		return true
+	}
+	return false
+}
+
 // VerifyGuest verifica un ticket HS256 emitido por identity-api (del host o
-// del invitado): alg HS256, firma, iss, aud, exp obligatorio, sub y jti no
-// vacíos y que sea de wantRoom.
+// del invitado): alg HS256, firma, iss, aud de un solo valor, exp
+// obligatorio, sub y jti no vacíos, role host/cohost/participant y que sea de
+// wantRoom.
 func VerifyGuest(token string, cfg GuestConfig, wantRoom string, now time.Time) (Claims, error) {
 	secret := cfg.Secret
 	parts := strings.Split(token, ".")
@@ -155,7 +169,8 @@ func VerifyGuest(token string, cfg GuestConfig, wantRoom string, now time.Time) 
 	// Audiencia propia del servicio o, en la transición, la legada (ADR 0030).
 	// Se comprueba antes que exp: un ticket ajeno vencido es inválido (401),
 	// nunca "expirado" (4003).
-	if p.Sub == "" || p.JTI == "" || p.Iss != issuer || !hasAudience(p.Aud, audience, cfg.LegacyAudience) || p.Exp == 0 {
+	// Un rol desconocido (o vacío) tampoco es de identity-api: inválido.
+	if p.Sub == "" || p.JTI == "" || p.Iss != issuer || !hasAudience(p.Aud, audience, cfg.LegacyAudience) || p.Exp == 0 || !validRole(p.Role) {
 		return Claims{}, ErrInvalidToken
 	}
 	// La sala va antes que exp: ErrExpired solo sale para un token bien

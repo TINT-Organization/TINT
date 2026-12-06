@@ -129,7 +129,7 @@ Solo se aceptan tickets **HS256** emitidos por identity-api con la audiencia de 
 
 | Token | Quién | Verificación |
 | :--- | :--- | :--- |
-| HS256 (ticket `social` de identity-api; durante la transición también el guest token y el sync-ticket con la audiencia legada) | Host, cohost e invitado | Firma con `JWT_SECRET`, `iss` = `JWT_ISSUER`, `aud` (string o lista, RFC 7519) que contenga `JWT_AUDIENCE` (`tint:social`) o, solo si tiene valor, `JWT_LEGACY_AUDIENCE` (`tint:room` durante la transición de [ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)), `exp` obligatorio, `sub` y `jti` no vacíos, `room_id` = sala (si no, 403). |
+| HS256 (ticket `social` de identity-api; durante la transición también el guest token y el sync-ticket con la audiencia legada) | Host, cohost e invitado | Firma con `JWT_SECRET`, `iss` = `JWT_ISSUER`, `aud` de **un solo valor** (string o lista de un elemento; una lista de varias audiencias se rechaza aunque incluya la propia) igual a `JWT_AUDIENCE` (`tint:social`) o, solo si tiene valor, `JWT_LEGACY_AUDIENCE` (`tint:room` durante la transición de [ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)), `exp` obligatorio, `sub` y `jti` no vacíos, `role` ∈ {`host`, `cohost`, `participant`} (otro rol o ninguno → 401), `room_id` = sala (si no, 403). |
 | Cualquier otro `alg` (RS256 de Firebase, `none`, HS512…) | — | `401` |
 
 **Handshake ([ADR 0014](../../docs/adr/0014-upgrade-y-cierre-4xxx-para-estados-terminales.md)):** los estados terminales hacen upgrade y cierran con un código `4xxx` (el `Origin` se comprueba antes, en el upgrade: fuera de `ALLOWED_ORIGINS` → 403):

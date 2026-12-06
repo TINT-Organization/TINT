@@ -63,10 +63,10 @@ func TestVerifyGuestOKAndWrongRoom(t *testing.T) {
 	if _, err := VerifyGuest(expired, guestCfg, "otra", now); err != ErrWrongRoom {
 		t.Fatalf("expirado de otra sala debe dar ErrWrongRoom, got %v", err)
 	}
-	// aud como arreglo (RFC 7519) también vale si contiene la audiencia.
-	arr := signGuest(guestClaims(now, func(c map[string]any) { c["aud"] = []string{"otra", "tint:social"} }), testSecret)
+	// aud como arreglo de un elemento (RFC 7519) equivale al texto.
+	arr := signGuest(guestClaims(now, func(c map[string]any) { c["aud"] = []string{"tint:social"} }), testSecret)
 	if _, err := VerifyGuest(arr, guestCfg, "r1", now); err != nil {
-		t.Fatalf("aud arreglo = %v", err)
+		t.Fatalf("aud arreglo de uno = %v", err)
 	}
 }
 
@@ -114,7 +114,12 @@ func TestVerifyGuestAudiencePerService(t *testing.T) {
 		ok     bool
 	}{
 		{"propia", "", own, true},
-		{"propia en lista", "", []string{"tint:otra", own}, true},
+		{"propia en lista de uno", "", []string{own}, true},
+		// ADR 0030 descartó los tickets con varias audiencias: identity-api
+		// emite siempre un aud de un solo valor, así que una lista con más de
+		// uno se rechaza aunque contenga la propia.
+		{"propia en lista de varias", "", []string{"tint:otra", own}, false},
+		{"propia y legada en lista", legacy, []string{own, legacy}, false},
 		{"sync", legacy, "tint:sync", false},
 		{"voice", legacy, "tint:voice", false},
 		{"stream", legacy, "tint:stream", false},
@@ -126,7 +131,8 @@ func TestVerifyGuestAudiencePerService(t *testing.T) {
 		{"legada con la variable vacía", "", legacy, false},
 		{"legada en lista con la variable vacía", "", []string{legacy}, false},
 		{"legada con la variable definida", legacy, legacy, true},
-		{"legada en lista con la variable definida", legacy, []string{"tint:voice", legacy}, true},
+		{"legada en lista de uno con la variable definida", legacy, []string{legacy}, true},
+		{"legada en lista de varias con la variable definida", legacy, []string{"tint:voice", legacy}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -239,5 +245,31 @@ func TestVerifyGuestRejectsWeakSecret(t *testing.T) {
 	tok := signGuest(guestClaims(now, nil), weak)
 	if _, err := VerifyGuest(tok, GuestConfig{Secret: weak, Audience: "tint:social"}, "r1", now); err != ErrInvalidToken {
 		t.Fatalf("err = %v, want ErrInvalidToken", err)
+	}
+}
+
+// Solo los roles que emite identity-api: host, cohost y participant. Un rol
+// desconocido (o vacío) es un token inválido, nunca un participante.
+func TestVerifyGuestRole(t *testing.T) {
+	now := time.Now()
+	for role, ok := range map[string]bool{
+		"host": true, "cohost": true, "participant": true,
+		"admin": false, "HOST": false, "": false, "moderator": false,
+	} {
+		t.Run(role, func(t *testing.T) {
+			tok := signGuest(guestClaims(now, func(c map[string]any) { c["role"] = role }), testSecret)
+			got, err := VerifyGuest(tok, guestCfg, "r1", now)
+			if ok && (err != nil || got.Role != role) {
+				t.Fatalf("role %q: %+v, %v", role, got, err)
+			}
+			if !ok && err != ErrInvalidToken {
+				t.Fatalf("role %q: err = %v, want ErrInvalidToken", role, err)
+			}
+		})
+	}
+	// Sin claim role también es inválido.
+	tok := signGuest(guestClaims(now, func(c map[string]any) { delete(c, "role") }), testSecret)
+	if _, err := VerifyGuest(tok, guestCfg, "r1", now); err != ErrInvalidToken {
+		t.Fatalf("sin role: err = %v, want ErrInvalidToken", err)
 	}
 }
