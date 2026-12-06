@@ -24,8 +24,8 @@ function mockResponse() {
   return response;
 }
 
-function requestWithToken(token: string) {
-  return { headers: { authorization: `Bearer ${token}` } } as any;
+function requestWithToken(token: string, uri = '/api/v1/rooms/room-1') {
+  return { headers: { authorization: `Bearer ${token}`, 'x-forwarded-uri': uri } } as any;
 }
 
 describe('centralTokenCheck', () => {
@@ -243,10 +243,41 @@ describe('centralTokenCheck · audiencia por ruta (ADR 0030)', () => {
     expect(await check('/ws/otro', ticket('tint:api'), true)).toBe(401);
   });
 
-  it('sin X-Forwarded-Uri espera la audiencia de identity-api', async () => {
-    const response = mockResponse();
-    await centralTokenCheck(requestWithToken(ticket('tint:sync')), response, vi.fn());
-    expect(response.status).toHaveBeenCalledWith(401);
+  it('sin X-Forwarded-Uri (o vacía) responde 401 con cualquier token (falla cerrado)', async () => {
+    for (const token of [ticket('tint:api'), ticket('tint:sync'), firebaseToken()]) {
+      for (const headers of [{}, { 'x-forwarded-uri': '' }]) {
+        const response = mockResponse();
+        await centralTokenCheck({ headers: { ...headers, authorization: `Bearer ${token}` } } as any, response, vi.fn());
+        expect(response.status).toHaveBeenCalledWith(401);
+      }
+    }
+  });
+
+  const disguised = [
+    '/api/v1/%73ocial/rooms/room-1/chat',
+    '/API/V1/SOCIAL/rooms/room-1/chat',
+    '/api/v1/rooms/../social/rooms/room-1/chat',
+    '//api/v1/voice/rooms/room-1/mutes/u',
+    '/api/v1/rooms/room-1/%6bpis',
+    '/api/v1/%73tream/whip/room-1',
+  ];
+
+  it.each(disguised)('un guest token tint:api no pasa por la ruta disfrazada %s', async (uri) => {
+    expect(await check(uri, ticket('tint:api'))).toBe(401);
+  });
+
+  it.each(disguised)('el ID token de Firebase no pasa por la ruta disfrazada %s', async (uri) => {
+    expect(await check(uri, firebaseToken())).toBe(401);
+  });
+
+  it('un handshake /WS/SYNC disfrazado exige tint:sync', async () => {
+    expect(await check('/WS/SYNC', ticket('tint:api'), true)).toBe(401);
+    expect(await check('//ws/sync', ticket('tint:api'), true)).toBe(401);
+    expect(await check('/WS/SYNC', ticket('tint:sync'), true)).toBe(204);
+  });
+
+  it('una ruta con codificación mal formada responde 401', async () => {
+    expect(await check('/api/v1/%zz/rooms', ticket('tint:api'))).toBe(401);
   });
 
   it('el ID token de Firebase solo pasa hacia rutas de identity-api', async () => {
