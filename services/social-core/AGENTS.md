@@ -136,19 +136,21 @@ Solo se aceptan tickets **HS256** emitidos por identity-api con la audiencia de 
 
 | Situación | Respuesta |
 | :--- | :--- |
-| Sin token, firma inválida, `iss`/`aud` incorrectos (incluido el ticket de otro servicio: `tint:sync`, `tint:voice`, `tint:stream`, `tint:analytics`, `tint:api`, aunque esté caducado) o `alg` desconocido | `401` sin upgrade |
+| Sin token, firma inválida, `iss`/`aud` incorrectos (incluido el ticket de otro servicio: `tint:sync`, `tint:voice`, `tint:stream`, `tint:analytics`, `tint:api`, aunque esté caducado), varias audiencias, rol desconocido o `alg` distinto de HS256 | `401` sin upgrade |
 | HS256 de otra sala (aunque esté caducado) | `403` sin upgrade |
 | Bien firmado y de la sala, pero caducado | Upgrade + cierre **`4003`** `TOKEN_EXPIRED` |
 | `EXISTS token:revoked:{jti}` | Upgrade + cierre **`4001`** `REVOKED` |
 | `EXISTS room:{id}:closed` ([ADR 0019](../../docs/adr/0019-salas-live-y-cierre-room-closed.md)) | Upgrade + cierre **`4010`** `ROOM_DISABLED`, sin `history` |
 | Redis no responde a cualquiera de las dos consultas | `503` sin upgrade (falla cerrado) |
 
+**Registro de rechazos:** cada token rechazado en `/ws/social` (`401`, `403`, `4001`, `4003`) y en `GET …/chat` (`401`, `403`) deja una línea `warn` `social: token rechazado` con `reason` (`missing`, `malformed`, `algorithm`, `signature`, `insecure_secret`, `audience`, `issuer`, `missing_claim`, `unknown_role`, `room_mismatch`, `expired`, `revoked`, `not_moderator` o `invalid`), `route` (la ruta sin query), `status` y `room_id`; **nunca** el token.
+
 **Revocación y cierre de sala (contrato con identity-api):** la suscripción Pub/Sub de cada sala con clientes locales escucha también `room:{id}:sync`: ante `REVOKED` cierra con **4001** los sockets de ese `jti` (borrar una sala revoca todos sus `jti`); ante `ROOM_CLOSED` cierra con **4010** todos los sockets de la sala, host incluido (repetirlo no hace nada nuevo). Los mensajes del bus (`ROOM_CLOSED`, `STREAM_*`) se validan contra [§6.1](../../docs/dominio-transmision.md#61-formatos-estándar) y se descartan si están mal formados: `event_id` no vacío, `room_id` igual a la sala del canal, `reason` ∈ {`host_ended`, `grace_expired`} en `ROOM_CLOSED`/`STREAM_ENDED` y `started_at_ms` entero > 0 en `STREAM_STARTED`. Sin `REDIS_URL` (modo memoria) no hay fuente de revocación ni de cierre.
 
 ## REST
 | Ruta | Quién | Éxito | Errores |
 | :--- | :--- | :--- | :--- |
-| `GET /api/v1/social/rooms/{id}/chat` (`Authorization: Bearer <sync-ticket>`) | Host/cohost de esa sala (HS256); también con la sala deshabilitada (HU-LIVE-09 AC3) | `200 {"room_id","messages":[chat_message…]}`: los mismos objetos del WebSocket, del más antiguo al más nuevo, máx. 100 (mientras dure la clave: 12 h) | `401 {"error":"UNAUTHORIZED"}` (sin token, firma inválida, audiencia de otro servicio, caducado o revocado) · `403 {"error":"FORBIDDEN"}` (participante o sala ajena) · `503 {"error":"UNAVAILABLE"}` (sin Redis o Redis caído) |
+| `GET /api/v1/social/rooms/{id}/chat` (`Authorization: Bearer <ticket tint:social>`) | Host/cohost de esa sala (HS256); también con la sala deshabilitada (HU-LIVE-09 AC3) | `200 {"room_id","messages":[chat_message…]}`: los mismos objetos del WebSocket, del más antiguo al más nuevo, máx. 100 (mientras dure la clave: 12 h) | `401 {"error":"UNAUTHORIZED"}` (sin token, firma inválida, audiencia de otro servicio, caducado o revocado) · `403 {"error":"FORBIDDEN"}` (participante o sala ajena) · `503 {"error":"UNAVAILABLE"}` (sin Redis o Redis caído) |
 
 Sin cabeceras CORS: como `/ws/social`, se sirve por el gateway en el mismo origen que la web.
 

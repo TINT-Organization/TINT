@@ -32,20 +32,24 @@ func (d *Deps) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("roomID")
 	token, err := auth.BearerToken(r.Header.Get("Authorization"), "")
 	if err != nil {
+		logRejected(r, roomID, auth.Reason(err), http.StatusUnauthorized)
 		restError(w, http.StatusUnauthorized, "UNAUTHORIZED")
 		return
 	}
 	claims, err := d.authenticate(ctx, token, roomID)
 	switch {
 	case errors.Is(err, auth.ErrWrongRoom):
+		logRejected(r, roomID, auth.Reason(err), http.StatusForbidden)
 		restError(w, http.StatusForbidden, "FORBIDDEN")
 		return
 	case err != nil:
 		// Firma inválida, caducado o sin firma: nunca se confía en él.
+		logRejected(r, roomID, auth.Reason(err), http.StatusUnauthorized)
 		restError(w, http.StatusUnauthorized, "UNAUTHORIZED")
 		return
 	}
 	if !isModerator(claims, roomID) {
+		logRejected(r, roomID, "not_moderator", http.StatusForbidden)
 		restError(w, http.StatusForbidden, "FORBIDDEN")
 		return
 	}
@@ -61,6 +65,7 @@ func (d *Deps) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if revoked {
+		logRejected(r, roomID, "revoked", http.StatusUnauthorized)
 		restError(w, http.StatusUnauthorized, "UNAUTHORIZED")
 		return
 	}

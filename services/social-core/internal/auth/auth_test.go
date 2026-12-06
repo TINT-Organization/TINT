@@ -47,20 +47,20 @@ func TestVerifyGuestOKAndWrongRoom(t *testing.T) {
 	if got.Subject != "guest:1" || !got.IsGuest || got.Nick != "Invitado" || got.JTI != "jti-1" {
 		t.Fatalf("claims = %+v", got)
 	}
-	if _, err := VerifyGuest(token, guestCfg, "otra", now); err != ErrWrongRoom {
+	if _, err := VerifyGuest(token, guestCfg, "otra", now); !errors.Is(err, ErrWrongRoom) {
 		t.Fatalf("sala distinta debe dar ErrWrongRoom, got %v", err)
 	}
 	bad := guestCfg
 	bad.Secret = "otra"
-	if _, err := VerifyGuest(token, bad, "r1", now); err != ErrInvalidToken {
+	if _, err := VerifyGuest(token, bad, "r1", now); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("firma mala debe dar ErrInvalidToken, got %v", err)
 	}
 	expired := signGuest(guestClaims(now, func(c map[string]any) { c["exp"] = now.Add(-time.Hour).Unix() }), testSecret)
-	if _, err := VerifyGuest(expired, guestCfg, "r1", now); err != ErrExpired {
+	if _, err := VerifyGuest(expired, guestCfg, "r1", now); !errors.Is(err, ErrExpired) {
 		t.Fatalf("expirado debe dar ErrExpired, got %v", err)
 	}
 	// Caducado y de otra sala: ErrWrongRoom (403 sin upgrade, ADR 0014).
-	if _, err := VerifyGuest(expired, guestCfg, "otra", now); err != ErrWrongRoom {
+	if _, err := VerifyGuest(expired, guestCfg, "otra", now); !errors.Is(err, ErrWrongRoom) {
 		t.Fatalf("expirado de otra sala debe dar ErrWrongRoom, got %v", err)
 	}
 	// aud como arreglo de un elemento (RFC 7519) equivale al texto.
@@ -142,7 +142,7 @@ func TestVerifyGuestAudiencePerService(t *testing.T) {
 			if tt.ok && err != nil {
 				t.Fatalf("aud %v debe aceptarse: %v", tt.aud, err)
 			}
-			if !tt.ok && err != ErrInvalidToken {
+			if !tt.ok && !errors.Is(err, ErrInvalidToken) {
 				t.Fatalf("aud %v: err = %v, want ErrInvalidToken", tt.aud, err)
 			}
 		})
@@ -157,7 +157,7 @@ func TestVerifyGuestExpiredForeignAudience(t *testing.T) {
 		c["aud"] = "tint:voice"
 		c["exp"] = now.Add(-time.Minute).Unix()
 	}), testSecret)
-	if _, err := VerifyGuest(tok, cfg, "r1", now); err != ErrInvalidToken {
+	if _, err := VerifyGuest(tok, cfg, "r1", now); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("err = %v, want ErrInvalidToken", err)
 	}
 }
@@ -165,7 +165,7 @@ func TestVerifyGuestExpiredForeignAudience(t *testing.T) {
 func TestVerifyGuestRejectsEmptySecret(t *testing.T) {
 	now := time.Now()
 	token := signGuest(guestClaims(now, nil), "")
-	if _, err := VerifyGuest(token, GuestConfig{}, "r1", now); err != ErrInvalidToken {
+	if _, err := VerifyGuest(token, GuestConfig{}, "r1", now); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("secreto vacío debe fallar cerrado, got %v", err)
 	}
 }
@@ -202,7 +202,7 @@ func TestVerifyGuestRequiresHS256Header(t *testing.T) {
 			mac := hmac.New(sha256.New, []byte(testSecret))
 			_, _ = mac.Write([]byte(header + "." + body))
 			tok := header + "." + body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-			if _, err := VerifyGuest(tok, guestCfg, "r1", now); err != ErrInvalidToken {
+			if _, err := VerifyGuest(tok, guestCfg, "r1", now); !errors.Is(err, ErrInvalidToken) {
 				t.Fatalf("err = %v, want ErrInvalidToken", err)
 			}
 		})
@@ -243,7 +243,7 @@ func TestVerifyGuestRejectsWeakSecret(t *testing.T) {
 	now := time.Now()
 	weak := "dev-secret-change-in-prod"
 	tok := signGuest(guestClaims(now, nil), weak)
-	if _, err := VerifyGuest(tok, GuestConfig{Secret: weak, Audience: "tint:social"}, "r1", now); err != ErrInvalidToken {
+	if _, err := VerifyGuest(tok, GuestConfig{Secret: weak, Audience: "tint:social"}, "r1", now); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("err = %v, want ErrInvalidToken", err)
 	}
 }
@@ -262,14 +262,62 @@ func TestVerifyGuestRole(t *testing.T) {
 			if ok && (err != nil || got.Role != role) {
 				t.Fatalf("role %q: %+v, %v", role, got, err)
 			}
-			if !ok && err != ErrInvalidToken {
+			if !ok && !errors.Is(err, ErrInvalidToken) {
 				t.Fatalf("role %q: err = %v, want ErrInvalidToken", role, err)
 			}
 		})
 	}
 	// Sin claim role también es inválido.
 	tok := signGuest(guestClaims(now, func(c map[string]any) { delete(c, "role") }), testSecret)
-	if _, err := VerifyGuest(tok, guestCfg, "r1", now); err != ErrInvalidToken {
+	if _, err := VerifyGuest(tok, guestCfg, "r1", now); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("sin role: err = %v, want ErrInvalidToken", err)
+	}
+}
+
+// Reason clasifica el rechazo para el log sin exponer el token.
+func TestReason(t *testing.T) {
+	now := time.Now()
+	tok := func(mutate func(map[string]any)) string { return signGuest(guestClaims(now, mutate), testSecret) }
+	rs256 := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`)) + "." + strings.SplitN(tok(nil), ".", 2)[1]
+	tests := []struct {
+		name, token, room, want string
+		cfg                     GuestConfig
+	}{
+		{"malformado", "basura", "r1", "malformed", guestCfg},
+		{"alg distinto", rs256, "r1", "algorithm", guestCfg},
+		{"firma", signGuest(guestClaims(now, nil), "otro-secreto-0123456789abcdefghij"), "r1", "signature", guestCfg},
+		{"secreto inseguro", tok(nil), "r1", "insecure_secret", GuestConfig{Secret: "corto"}},
+		{"audiencia ajena", tok(func(c map[string]any) { c["aud"] = "tint:voice" }), "r1", "audience", guestCfg},
+		{"audiencia ajena y caducado", tok(func(c map[string]any) {
+			c["aud"] = "tint:voice"
+			c["exp"] = now.Add(-time.Minute).Unix()
+		}), "r1", "audience", guestCfg},
+		{"varias audiencias", tok(func(c map[string]any) { c["aud"] = []string{"tint:social", "tint:sync"} }), "r1", "audience", guestCfg},
+		{"emisor", tok(func(c map[string]any) { c["iss"] = "otro" }), "r1", "issuer", guestCfg},
+		{"sin jti", tok(func(c map[string]any) { delete(c, "jti") }), "r1", "missing_claim", guestCfg},
+		{"sin exp", tok(func(c map[string]any) { delete(c, "exp") }), "r1", "missing_claim", guestCfg},
+		{"rol", tok(func(c map[string]any) { c["role"] = "admin" }), "r1", "unknown_role", guestCfg},
+		{"otra sala", tok(nil), "r2", "room_mismatch", guestCfg},
+		{"caducado", tok(func(c map[string]any) { c["exp"] = now.Add(-time.Minute).Unix() }), "r1", "expired", guestCfg},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := VerifyGuest(tt.token, tt.cfg, tt.room, now)
+			if !errors.Is(err, ErrInvalidToken) && !errors.Is(err, ErrWrongRoom) && !errors.Is(err, ErrExpired) {
+				t.Fatalf("err = %v, want un error de token", err)
+			}
+			if got := Reason(err); got != tt.want {
+				t.Errorf("Reason(%v) = %q, want %q", err, got, tt.want)
+			}
+		})
+	}
+	if got := Reason(nil); got != "" {
+		t.Errorf("Reason(nil) = %q, want vacío", got)
+	}
+	if got := Reason(ErrMissingToken); got != "missing" {
+		t.Errorf("Reason(ErrMissingToken) = %q, want missing", got)
+	}
+	if got := Reason(errors.New("otro")); got != "invalid" {
+		t.Errorf("Reason(desconocido) = %q, want invalid", got)
 	}
 }
