@@ -314,13 +314,17 @@ describe('centralTokenCheck · registra y audita los rechazos', () => {
     warn.mockRestore();
   });
 
-  async function reject(headers: Record<string, string>) {
+  async function reject(headers: Record<string, string>, audited = true) {
     const response = mockResponse();
     await centralTokenCheck({ headers } as any, response, vi.fn());
     expect(response.status).toHaveBeenCalledWith(401);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(auditDenied).toHaveBeenCalledTimes(1);
-    expect(auditDenied).toHaveBeenCalledWith({});
+    if (audited) {
+      expect(auditDenied).toHaveBeenCalledTimes(1);
+      expect(auditDenied).toHaveBeenCalledWith({});
+    } else {
+      expect(auditDenied).not.toHaveBeenCalled();
+    }
     return warn.mock.calls[0][1] as Record<string, unknown>;
   }
 
@@ -334,12 +338,21 @@ describe('centralTokenCheck · registra y audita los rechazos', () => {
     ['expired', () => bearerOn('/api/v1/rooms/room-1', ticket('tint:api', -1))],
     ['missing_exp', () => bearerOn('/api/v1/rooms/room-1', jwt.sign({ sub: 'g' }, env.JWT_SECRET, { issuer: env.JWT_ISSUER, audience: 'tint:api' }))],
     ['missing_sub', () => bearerOn('/api/v1/rooms/room-1', jwt.sign({ role: 'participant' }, env.JWT_SECRET, { issuer: env.JWT_ISSUER, audience: 'tint:api', expiresIn: 60 }))],
-    ['missing_token', () => ({ 'x-forwarded-uri': '/api/v1/rooms/room-1' })],
-    ['malformed', () => bearerOn('/api/v1/rooms/room-1', 'no-es-un-jwt')],
     ['no_route_audience', () => bearerOn('/ws/otro', ticket('tint:api'))],
     ['host_token_not_allowed', () => bearerOn('/api/v1/voice/rooms/room-1/mutes/u', firebase)],
   ])('%s', async (reason, headers) => {
     const fields = await reject(headers());
+    expect(fields.reason).toBe(reason);
+  });
+
+  // Sin token o con basura no hay intento que auditar: solo log, para que un escaneo anónimo no
+  // inunde audit:events (cada petición sin credencial a /api/* pasa por el forward_auth).
+  it.each([
+    ['missing_token', () => ({ 'x-forwarded-uri': '/api/v1/rooms/room-1' })],
+    ['malformed', () => bearerOn('/api/v1/rooms/room-1', 'no-es-un-jwt')],
+    ['malformed', () => ({ 'x-forwarded-uri': '/ws/sync?room_id=r&token=basura' })],
+  ])('%s solo se registra, no se audita', async (reason, headers) => {
+    const fields = await reject(headers(), false);
     expect(fields.reason).toBe(reason);
   });
 

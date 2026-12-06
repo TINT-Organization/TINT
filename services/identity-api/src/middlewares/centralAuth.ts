@@ -47,14 +47,18 @@ interface CheckContext {
  * 401 del `forward_auth`. Deja rastro (escenario 4): un `warn` con el motivo, la audiencia
  * esperada y la ruta normalizada (sin query, que en `/ws/*` lleva el token), y `access.denied` en
  * `audit:events` sin actor (el token no está verificado; el `sub` del invitado nunca va a la bitácora).
+ * Sin token o con uno que ni siquiera es un JWT solo hay log: no es un intento con credencial y
+ * auditarlo dejaría que un escaneo anónimo inundara la bitácora.
  */
+const UNAUDITED_REASONS: ReadonlySet<RejectionReason> = new Set(['missing_token', 'malformed']);
+
 function unauthorized(res: Response, reason: RejectionReason, ctx: CheckContext) {
   logger.warn('auth/check: token rechazado', {
     reason,
     expected_audience: ctx.audience,
     route: ctx.route,
   });
-  void auditDenied({});
+  if (!UNAUDITED_REASONS.has(reason)) void auditDenied({});
   return res.status(401).json({ error: 'Invalid token' });
 }
 
