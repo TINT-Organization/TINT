@@ -81,3 +81,27 @@ def test_reads_os_environ_by_default(monkeypatch):
 def test_empty_legacy_audience_is_disabled():
     settings = Settings.from_env({**ENV, "JWT_LEGACY_AUDIENCE": ""})
     assert settings.jwt_legacy_audience is None
+
+
+@pytest.mark.parametrize("legacy", ["   ", "\t\n"])
+def test_blank_legacy_audience_is_disabled(legacy):
+    assert Settings.from_env({**ENV, "JWT_LEGACY_AUDIENCE": legacy}).jwt_legacy_audience is None
+
+
+def test_audiences_are_trimmed():
+    settings = Settings.from_env(
+        {**ENV, "JWT_AUDIENCE": " tint:analytics\n", "JWT_LEGACY_AUDIENCE": "  tint:room "}
+    )
+    assert settings.jwt_audience == "tint:analytics"
+    assert settings.jwt_legacy_audience == "tint:room"
+
+
+def test_unset_audience_uses_the_service_default():
+    assert Settings.from_env(ENV).jwt_audience == "tint:analytics"
+
+
+@pytest.mark.parametrize("audience", ["", "   ", "\t"])
+def test_blank_audience_is_a_configuration_error(audience):
+    # Definida pero vacía es un error de despliegue: no se cae en silencio al valor por defecto.
+    with pytest.raises(ConfigError, match="JWT_AUDIENCE"):
+        Settings.from_env({**ENV, "JWT_AUDIENCE": audience})

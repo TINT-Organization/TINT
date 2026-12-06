@@ -75,8 +75,8 @@ El plano interno de coordinación expone `POST /internal/events/start/{room_id}`
 | :--- | :--- | :--- |
 | `DATABASE_URL` | — (**obligatoria**) | Igual que media-worker. |
 | `JWT_SECRET` | — (**obligatoria**) | El mismo de identity-api. Sin él no arranca. |
-| `JWT_ISSUER` / `JWT_AUDIENCE` | `tint-identity` / `tint:analytics` | `JWT_AUDIENCE` es la audiencia propia del servicio (ADR 0030); Compose le da `tint:analytics`. |
-| `JWT_LEGACY_AUDIENCE` | — (vacía) | Audiencia legada (`tint:room`) aceptada solo durante la transición del ADR 0030. Vacía = desactivada (**falla cerrado**). |
+| `JWT_ISSUER` / `JWT_AUDIENCE` | `tint-identity` / `tint:analytics` | `JWT_AUDIENCE` es la audiencia propia del servicio (ADR 0030); Compose le da `tint:analytics`. Se recorta; definida pero vacía → no arranca. |
+| `JWT_LEGACY_AUDIENCE` | — (vacía) | Audiencia legada (`tint:room`) aceptada solo durante la transición del ADR 0030. Se recorta; vacía o solo espacios = desactivada (**falla cerrado**). |
 | `REDIS_URL` | `redis://localhost:6379` | |
 | `ANALYTICS_PORT` | `8084` | |
 | `ANALYTICS_ALLOWED_ORIGINS` | `http://localhost:5173` | Lista separada por comas, con esquema. |
