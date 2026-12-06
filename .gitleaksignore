@@ -1,0 +1,5 @@
+# Falsos positivos de Gitleaks (fixtures de prueba, no credenciales). Formato: commit:archivo:regla:línea.
+# test_env_sync.py usó cadenas de alta entropía como secretos propios de prueba; ya se reemplazaron.
+df8da25b672264e8c91ef12dc755830ffbb157d4:gateway/tests/test_env_sync.py:generic-api-key:65
+df8da25b672264e8c91ef12dc755830ffbb157d4:gateway/tests/test_env_sync.py:generic-api-key:71
+df8da25b672264e8c91ef12dc755830ffbb157d4:gateway/tests/test_env_sync.py:generic-api-key:75

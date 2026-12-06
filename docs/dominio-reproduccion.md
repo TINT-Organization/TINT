@@ -948,7 +948,7 @@ flowchart TD
 ## 13. Configuración y ejecución local
 
 ```bash
-cp .env.example .env                     # JWT_SECRET compartido por identity-api y sync-core
+make env-sync                            # crea .env y genera JWT_SECRET al azar (ADR 0030)
 docker compose up -d --build              # todo el sistema; aplica migraciones y sirve la web
 ```
 
@@ -959,7 +959,7 @@ Para probar el vídeo:
 
 | Variable | Servicio | Por defecto |
 | :--- | :--- | :--- |
-| `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE` | sync-core, identity-api | `dev-secret-change-in-prod`, `tint-identity`, `tint:room` |
+| `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE` | sync-core, identity-api | sin valor (≥ 32 bytes, lo genera `make env-sync`), `tint-identity`, `tint:sync` |
 | `ALLOWED_ORIGINS` (`SYNC_ALLOWED_ORIGINS` en compose) | sync-core | `localhost:5173,127.0.0.1:5173` |
 | `ROOM_TTL` / `CONTROL_HANDOFF_AFTER` | sync-core | `12h` / `5m` |
 | `SYNC_TICKET_TTL_SECONDS` | identity-api | `600` |
