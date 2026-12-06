@@ -1,4 +1,5 @@
 import json
+import logging
 import threading
 import time
 import urllib.error
@@ -13,7 +14,7 @@ from fakes import FakeReadRepository, FakeRedis
 from analytics.api import AnalyticsApi, create_server
 from analytics.kpis import HEATMAP_TYPES, KPI_TYPES, TIMELINE_TYPES
 
-SECRET = "test-secret"
+SECRET = "test-secret-xxxxxxxxxxxxxxxxxxxxxxxx"  # >= 32 bytes, como exige config
 ISSUER = "tint-identity"
 AUDIENCE = "tint:analytics"
 LEGACY_AUDIENCE = "tint:room"
@@ -159,7 +160,7 @@ def test_missing_or_malformed_authorization_is_401(authorization):
 @pytest.mark.parametrize(
     "bad_token",
     [
-        token(secret="otro-secreto"),
+        token(secret="otro-secreto-xxxxxxxxxxxxxxxxxxxxxxx"),
         token(exp=int(time.time()) - 10),
         token(iss="otro-emisor"),
         token(aud="otra-audiencia"),
@@ -186,6 +187,60 @@ def test_tickets_of_other_services_are_401(foreign_audience):
     assert response.body == {"error": "token inválido"}
 
 
+ROOM_VIEWS = ["kpis", "reactions/heatmap", "timeline"]
+
+
+def room_path(view, room=ROOM):
+    return f"/api/v1/rooms/{room}/{view}"
+
+
+@pytest.mark.parametrize("view", ROOM_VIEWS)
+@pytest.mark.parametrize(
+    "foreign_audience", ["tint:sync", "tint:social", "tint:voice", "tint:stream", "tint:api"]
+)
+def test_expired_foreign_ticket_looks_like_an_invalid_token(view, foreign_audience):
+    # AC1 del ADR 0030: la audiencia se comprueba antes que `exp`; decir "expirado" revelaría
+    # que la firma es válida.
+    bearer = token(aud=foreign_audience, exp=int(time.time()) - 10)
+    response = get(make_api(), room_path(view), bearer=bearer)
+    assert (response.status, response.body) == (401, {"error": "token inválido"})
+
+
+@pytest.mark.parametrize("view", ROOM_VIEWS)
+def test_expired_token_without_audience_looks_like_an_invalid_token(view):
+    bearer = token(aud=None, exp=int(time.time()) - 10)
+    response = get(make_api(), room_path(view), bearer=bearer)
+    assert (response.status, response.body) == (401, {"error": "token inválido"})
+
+
+@pytest.mark.parametrize("view", ROOM_VIEWS)
+def test_token_without_audience_is_401(view):
+    response = get(make_api(), room_path(view), bearer=token(aud=None))
+    assert (response.status, response.body) == (401, {"error": "token inválido"})
+
+
+@pytest.mark.parametrize("view", ROOM_VIEWS)
+def test_expired_token_of_another_issuer_looks_like_an_invalid_token(view):
+    bearer = token(iss="otro-emisor", exp=int(time.time()) - 10)
+    response = get(make_api(), room_path(view), bearer=bearer)
+    assert (response.status, response.body) == (401, {"error": "token inválido"})
+
+
+@pytest.mark.parametrize("view", ROOM_VIEWS)
+def test_expired_own_ticket_is_401_expired(view):
+    response = get(make_api(), room_path(view), bearer=token(exp=int(time.time()) - 10))
+    assert (response.status, response.body) == (401, {"error": "token expirado"})
+
+
+@pytest.mark.parametrize("exp", ["mañana", True, None])
+def test_non_numeric_exp_is_401(exp):
+    claims = {"room_id": ROOM, "role": "host", "jti": "j", "iss": ISSUER, "aud": AUDIENCE}
+    if exp is not None:
+        claims["exp"] = exp
+    bearer = jwt.encode(claims, SECRET, algorithm="HS256")
+    assert get(make_api(), kpis_path(), bearer=bearer).status == 401
+
+
 @pytest.mark.parametrize(
     "foreign_audience", ["tint:sync", "tint:social", "tint:voice", "tint:stream", "tint:api"]
 )
@@ -198,9 +253,30 @@ def test_own_audience_is_accepted():
     assert get(make_api(), kpis_path(), bearer=token(aud="tint:analytics")).status == 200
 
 
-def test_array_audience_containing_own_is_accepted():
-    bearer = token(aud=["tint:sync", "tint:analytics"])
-    assert get(make_api(), kpis_path(), bearer=bearer).status == 200
+def test_array_audience_with_only_own_is_accepted():
+    assert get(make_api(), kpis_path(), bearer=token(aud=["tint:analytics"])).status == 200
+
+
+@pytest.mark.parametrize(
+    "audiences",
+    [
+        ["tint:sync", "tint:analytics"],
+        ["tint:analytics", "tint:voice"],
+        ["tint:analytics", "tint:analytics"],
+        [],
+    ],
+)
+def test_array_audience_with_several_entries_is_401(audiences):
+    # El ADR 0030 descartó las audiencias en lista: un ticket que sirve a varios servicios no es
+    # mínimo privilegio, aunque uno de ellos sea analytics.
+    response = get(make_api(), kpis_path(), bearer=token(aud=audiences))
+    assert (response.status, response.body) == (401, {"error": "token inválido"})
+
+
+def test_array_audience_with_own_and_legacy_is_401():
+    api = make_api(legacy_audience=LEGACY_AUDIENCE)
+    bearer = token(aud=[LEGACY_AUDIENCE, "tint:analytics"])
+    assert get(api, kpis_path(), bearer=bearer).status == 401
 
 
 def test_array_audience_without_own_is_401():
@@ -552,3 +628,82 @@ def test_server_errors_and_preflight(server):
     assert headers["Access-Control-Allow-Origin"] == ORIGIN
     status, _headers, _body = request(f"{server}/healthz", method="DELETE")
     assert status == 405
+
+
+# --- registro de rechazos de auth -------------------------------------------------------------
+
+
+def rejection_logs(caplog):
+    return [r for r in caplog.records if r.levelno == logging.WARNING and "rechazad" in r.message]
+
+
+@pytest.mark.parametrize("view", ROOM_VIEWS)
+@pytest.mark.parametrize(
+    ("bearer", "reason"),
+    [
+        (None, "sin token"),
+        (token(aud="tint:sync"), "audiencia"),
+        (token(aud="tint:sync", exp=int(time.time()) - 10), "audiencia"),
+        (token(aud=["tint:sync", "tint:analytics"]), "varias audiencias"),
+        (token(iss="otro-emisor"), "emisor"),
+        (token(secret="otro-secreto-xxxxxxxxxxxxxxxxxxxxxxx"), "firma"),
+        (token(aud=None), "aud"),
+        (token(exp=int(time.time()) - 10), "expirado"),
+        ("no.es.jwt", "malformado"),
+        (token(role="guest"), "rol"),
+        (token(room_id="otra-sala"), "sala"),
+    ],
+    ids=[
+        "sin-token",
+        "audiencia-ajena",
+        "audiencia-ajena-caducado",
+        "varias-audiencias",
+        "emisor",
+        "firma",
+        "sin-aud",
+        "expirado",
+        "malformado",
+        "rol",
+        "sala",
+    ],
+)
+def test_auth_rejections_are_logged_with_reason_and_route_but_never_the_token(
+    caplog, view, bearer, reason
+):
+    path = room_path(view)
+    with caplog.at_level(logging.WARNING, logger="analytics.api"):
+        response = get(make_api(), path, bearer=bearer)
+    assert response.status in (401, 403)
+    (record,) = rejection_logs(caplog)
+    assert reason in record.message
+    assert path in record.message
+    assert str(response.status) in record.message
+    if bearer:
+        assert bearer not in caplog.text
+        assert bearer.split(".")[-1] not in caplog.text
+
+
+def test_revoked_token_rejection_is_logged(caplog):
+    redis = FakeRedis()
+    redis.keys.add("token:revoked:jti-1")
+    with caplog.at_level(logging.WARNING, logger="analytics.api"):
+        get(make_api(redis=redis), kpis_path(), bearer=token())
+    (record,) = rejection_logs(caplog)
+    assert "revocado" in record.message
+
+
+def test_wrong_admin_password_rejection_is_logged_without_the_password(caplog):
+    api = make_api(repo=FakeReadRepository(overview=overview_data()), admin_password=PASSWORD)
+    with caplog.at_level(logging.WARNING, logger="analytics.api"):
+        get(api, OVERVIEW, bearer="adivinanza-secreta")
+    (record,) = rejection_logs(caplog)
+    assert "contraseña" in record.message and OVERVIEW in record.message
+    assert "adivinanza-secreta" not in caplog.text
+
+
+def test_successful_and_non_auth_errors_are_not_logged_as_rejections(caplog):
+    with caplog.at_level(logging.WARNING, logger="analytics.api"):
+        get(make_api(), kpis_path(), bearer=token())
+        get(make_api(), "/api/v1/rooms/x/raw-events", bearer=token())
+        get(make_api(), kpis_path() + "?x", bearer=token(), method="POST")
+    assert rejection_logs(caplog) == []
