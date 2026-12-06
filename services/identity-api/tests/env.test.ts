@@ -50,14 +50,10 @@ describe('parseEnv: audiencias por servicio (ADR 0030)', () => {
     expect(parseEnv({ ...base }).JWT_AUDIENCE).toBe('tint:api');
   });
 
-  it('JWT_LEGACY_AUDIENCE sin valor o vacía queda desactivada (falla cerrado)', () => {
-    expect(parseEnv({ ...base }).JWT_LEGACY_AUDIENCE).toBeUndefined();
-    expect(parseEnv({ ...base, JWT_LEGACY_AUDIENCE: '' }).JWT_LEGACY_AUDIENCE).toBeUndefined();
-    expect(parseEnv({ ...base, JWT_LEGACY_AUDIENCE: '   ' }).JWT_LEGACY_AUDIENCE).toBeUndefined();
-  });
-
-  it('JWT_LEGACY_AUDIENCE con valor se conserva', () => {
-    expect(parseEnv({ ...base, JWT_LEGACY_AUDIENCE: 'tint:room' }).JWT_LEGACY_AUDIENCE).toBe('tint:room');
+  it('JWT_LEGACY_AUDIENCE ya no existe: con valor en el entorno se ignora (cierre de la transición)', () => {
+    const parsed = parseEnv({ ...base, JWT_LEGACY_AUDIENCE: 'tint:room' });
+    expect(parsed).not.toHaveProperty('JWT_LEGACY_AUDIENCE');
+    expect(parsed.JWT_AUDIENCE).toBe('tint:api');
   });
 
   it('SERVICE_TICKET_TTL_SECONDS vale 600 por defecto y exige un entero positivo', () => {
@@ -134,9 +130,13 @@ describe('loadEnv: arranque', () => {
 });
 
 describe('parseEnv: TTL acotados (escenario 4)', () => {
-  it.each(['SERVICE_TICKET_TTL_SECONDS', 'SYNC_TICKET_TTL_SECONDS'])('%s admite como máximo 3600 s', (name) => {
-    expect((parseEnv({ ...base, [name]: '3600' }) as Record<string, unknown>)[name]).toBe(3600);
-    expect(() => parseEnv({ ...base, [name]: '3601' })).toThrow();
+  it('SERVICE_TICKET_TTL_SECONDS admite como máximo 3600 s', () => {
+    expect(parseEnv({ ...base, SERVICE_TICKET_TTL_SECONDS: '3600' }).SERVICE_TICKET_TTL_SECONDS).toBe(3600);
+    expect(() => parseEnv({ ...base, SERVICE_TICKET_TTL_SECONDS: '3601' })).toThrow();
+  });
+
+  it('SYNC_TICKET_TTL_SECONDS ya no existe: se ignora', () => {
+    expect(parseEnv({ ...base, SYNC_TICKET_TTL_SECONDS: '60' })).not.toHaveProperty('SYNC_TICKET_TTL_SECONDS');
   });
 
   it('GUEST_TOKEN_TTL_HOURS es un entero positivo de como máximo 24, 4 por defecto', () => {

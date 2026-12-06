@@ -115,10 +115,13 @@ describe.skipIf(!RUN)('flujo completo: subida, reproducción y sala en vivo', ()
     }
 
     // 6. En vivo: el host carga el vídeo y le da play; la amiga lo recibe por sync-core.
-    const ticket = await request(app).post(`/api/v1/rooms/${roomId}/sync-ticket`);
+    // Cada uno con su ticket de sync (ADR 0030): el guest token (tint:api) no abre /ws/sync.
+    const ticket = await request(app).post(`/api/v1/rooms/${roomId}/tickets/sync`);
     expect(ticket.status).toBe(200);
+    const guestTicket = await request(app).post(`/api/v1/rooms/${roomId}/tickets/sync`).set('Authorization', `Bearer ${guestToken}`);
+    expect(guestTicket.status).toBe(200);
     const host = await openSocket(roomId, ticket.body.token);
-    const guest = await openSocket(roomId, guestToken);
+    const guest = await openSocket(roomId, guestTicket.body.token);
     expect((await guest.next('STATE')).can_control).toBe(false);
     expect((await host.next('STATE')).can_control).toBe(true);
 

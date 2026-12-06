@@ -25,7 +25,7 @@ Este README explica **cómo funciona por dentro**. La referencia detallada (tabl
 | Verifica el ID token de Firebase (RS256) del Host y crea o actualiza su fila en `users` con un *upsert* atómico | `middlewares/auth.ts`, `modules/users/users.repo.ts` |
 | Crea, lista, renombra y borra (borrado lógico) salas | `routes/v1.ts`, `modules/rooms/rooms.repo.ts` |
 | Crea y revoca invitaciones (código `nanoid(12)`) | `modules/invitations/invitations.repo.ts` |
-| Emite los **tokens HS256** propios: guest token (invitado), sync-ticket y analytics-ticket (Host) | `modules/auth/auth.service.ts` |
+| Emite los **tokens HS256** propios: guest token (invitado, `tint:api`) y un ticket por servicio (`POST /rooms/:id/tickets/:service`, ADR 0030) | `modules/auth/auth.service.ts` |
 | Registra cada guest token en `guest_sessions` para listarlo y revocarlo | `modules/guests/guestSessions.repo.ts` |
 | Retira y **bloquea** invitados: `token:revoked:{jti}` + `PUBLISH REVOKED` | `modules/tokens/revocation.ts`, `modules/bans/roomBans.repo.ts` |
 | Firma la subida directa del navegador a MinIO, la confirma y la encola en `media:uploads` | `modules/media/*`, `modules/videos/videos.repo.ts` |
@@ -37,7 +37,7 @@ Este README explica **cómo funciona por dentro**. La referencia detallada (tabl
 
 - No lleva el estado de reproducción: el Reloj Maestro es de `sync-core`. Aquí solo se **asigna** el vídeo de la sala; el `LOAD` lo manda el cliente por el Canal Sync.
 - No procesa vídeo: `ffprobe`, normalización, calidades y Ambilight son de `media-worker`. identity-api solo crea la fila de `videos` y encola el trabajo.
-- No calcula KPIs ni sirve analítica: emite el analytics-ticket y la API de lectura es de `analytics`.
+- No calcula KPIs ni sirve analítica: emite el ticket de `analytics` y la API de lectura es de `analytics`.
 - No escribe en Redis más que `token:revoked:{jti}`, el `PUBLISH` de `REVOKED` en `room:{id}:sync` y los `XADD` a `media:uploads` y `analytics:events`.
 - No transporta el archivo de vídeo: el navegador sube y descarga **directo de MinIO** con URLs firmadas.
 
@@ -196,29 +196,34 @@ sequenceDiagram
 - La fila de `guest_sessions` se inserta **antes** de responder: un token sin fila no se podría listar ni revocar.
 - Cada claim genera un `sub` nuevo (`guest:<uuid>`): el invitado es anónimo y no se vincula con ninguna cuenta.
 
-### 3.4 Sync-ticket y analytics-ticket
+### 3.4 Tickets por servicio
 
-Los dos son el **mismo ticket de Host** (`generateHostTicket`): HS256 con `JWT_SECRET`, vida `SYNC_TICKET_TTL_SECONDS` (600 s por defecto) y claims `sub` (`users.id`), `room_id`, `role: host`, `nick`, `jti`, `iss`, `aud`, `exp`, `iat`. Existen porque `sync-core` y `analytics` solo validan JWT simétricos y no conocen los ID tokens de Firebase.
+`POST /rooms/:id/tickets/:service` ([ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md), mínimo privilegio) emite un HS256 con `JWT_SECRET`, vida `SERVICE_TICKET_TTL_SECONDS` (600 s por defecto) y `aud = tint:<service>` (`sync`, `social`, `voice`, `stream`, `analytics`): un ticket de un servicio no abre ningún otro, ni a identity-api. Existen porque los servicios solo validan JWT simétricos y no conocen los ID tokens de Firebase. El guest token (`aud: tint:api`) solo sirve contra identity-api.
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor H as Host
+    actor I as Invitado
     participant API as identity-api
     participant SY as sync-core
     participant AN as analytics
 
-    H->>API: POST /rooms/:id/sync-ticket (dueño + sala activa)
-    API-->>H: { token, expiresAt }
-    H->>SY: WebSocket /ws/sync con el sync-ticket
-    H->>API: POST /rooms/:id/analytics-ticket (dueño, sala activa o borrada)
-    API-->>H: { token, expiresAt }
-    H->>AN: GET /api/v1/rooms/:id/kpis (Bearer analytics-ticket)
+    H->>API: POST /rooms/:id/tickets/sync (ID token, dueño)
+    API-->>H: { token, expires_at, audience: "tint:sync" }
+    H->>SY: WebSocket /ws/sync con el ticket
+    I->>API: POST /rooms/:id/tickets/sync (guest token tint:api)
+    API-->>I: { token, expires_at, audience } (mismo sub, nick y jti de la sesión)
+    I->>SY: WebSocket /ws/sync con el ticket
+    H->>API: POST /rooms/:id/tickets/analytics (dueño, sala activa, deshabilitada o borrada)
+    API-->>H: { token, expires_at, audience: "tint:analytics" }
+    H->>AN: GET /api/v1/rooms/:id/kpis (Bearer ticket)
 ```
 
 - El `nick` del Host es `displayName`; si no hay, la parte local del email; si no, `Host`. **Nunca** el email completo, porque lo ven todos los invitados.
-- El sync-ticket exige `requireActiveRoom` (410 si la sala está borrada). El analytics-ticket **no**: así el Host puede ver los KPIs de una sala ya cerrada.
-- `social-core` también acepta el sync-ticket para las acciones de moderación del Host (ver [arquitectura §5](../../docs/arquitectura.md#5-contratos-compartidos-entre-dominios)).
+- Host con la sala `disabled`: solo `social` (historial del chat, HU-LIVE-09) y `analytics`; el resto `410 Disabled`. Con la sala borrada solo `analytics` (KPIs de una sala cerrada).
+- El ticket del invitado hereda el `jti` de su sesión (retirarlo revoca sus tickets) y nunca vive más que ella; no puede pedir `analytics`.
+- `POST /rooms/:id/sync-ticket` y `POST /rooms/:id/analytics-ticket` se retiraron al cerrar la transición (404), igual que la audiencia legada `tint:room`.
 
 ### 3.5 Retirar vs. bloquear a un invitado
 
@@ -548,7 +553,7 @@ identity-api corre en `docker compose` como `identity-api` (puerto `8081`), apli
 | Firebase | `FIREBASE_PROJECT_ID` | **Obligatoria**: sin ella el proceso no arranca (zod) |
 | Firebase Auth Emulator | `FIREBASE_AUTH_EMULATOR_HOST` | **Solo desarrollo** ([ADR 0024](../../docs/adr/0024-login-local-con-firebase-auth-emulator.md)): con valor acepta los ID tokens sin firma (`alg: none`) del emulador. El proceso no arranca si además `NODE_ENV=production` o el proyecto no es `demo-*` |
 | Tokens HS256 | `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE` | **Contrato**: deben coincidir con sync-core, social-core y analytics (`.env.example` raíz) |
-| Vida de tokens | `GUEST_TOKEN_TTL_HOURS` (4), `INVITATION_DEFAULT_TTL_HOURS` (24), `SYNC_TICKET_TTL_SECONDS` (600) | El último aplica también al analytics-ticket |
+| Vida de tokens | `GUEST_TOKEN_TTL_HOURS` (4), `INVITATION_DEFAULT_TTL_HOURS` (24), `SERVICE_TICKET_TTL_SECONDS` (600) | El último es la vida de los tickets por servicio (máximo 3600) |
 | MinIO | `MINIO_ENDPOINT`, `MINIO_PUBLIC_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET`, `MINIO_REGION` | Las URLs se firman con el endpoint **público** (el host va dentro de la firma SigV4); `HEAD`/`DELETE` usan el interno |
 | Medios | `PLAYBACK_URL_TTL_SECONDS` (3600), `UPLOAD_URL_TTL_SECONDS` (900), `MAX_UPLOAD_BYTES` (2 GiB) | |
 

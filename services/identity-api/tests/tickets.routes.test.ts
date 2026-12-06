@@ -87,7 +87,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  env.JWT_LEGACY_AUDIENCE = undefined;
   setRedisClient(null);
 });
 
@@ -153,7 +152,7 @@ describe('POST /rooms/:id/tickets/:service · host (ADR 0030)', () => {
     expect((await post('analytics', firebaseToken)).status).toBe(200);
   });
 
-  it('con la sala borrada solo emite analytics (como analytics-ticket); el resto 410 Deleted', async () => {
+  it('con la sala borrada solo emite analytics (KPIs de una sala cerrada); el resto 410 Deleted', async () => {
     vi.mocked(findById).mockResolvedValue(room('deleted') as any);
     expect((await post('analytics', firebaseToken)).status).toBe(200);
     const res = await post('social', firebaseToken);
@@ -262,13 +261,11 @@ describe('POST /rooms/:id/tickets/:service · invitado (ADR 0030)', () => {
     expect((await post('voice', sync)).status).toBe(401);
   });
 
-  it('acepta el guest token legado solo mientras JWT_LEGACY_AUDIENCE tenga valor', async () => {
+  it('rechaza el guest token legado tint:room (401; la transición terminó)', async () => {
     const claims = { sub: 'guest:x', room_id: ROOM_ID, role: 'participant', nick: 'Bea', jti: 'jti-legado' };
     const legacy = jwt.sign(claims, env.JWT_SECRET, { algorithm: 'HS256', issuer: env.JWT_ISSUER, audience: 'tint:room', expiresIn: 3600 });
-    expect((await post('sync', legacy)).status).toBe(401);
-    env.JWT_LEGACY_AUDIENCE = 'tint:room';
     const res = await post('sync', legacy);
-    expect(res.status).toBe(200);
-    expect((jwt.decode(res.body.token) as any).aud).toBe('tint:sync');
+    expect(res.status).toBe(401);
+    expect(res.body.token).toBeUndefined();
   });
 });
