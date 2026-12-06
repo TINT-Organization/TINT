@@ -68,4 +68,4 @@ Las variables con prefijo `VITE_` (como `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_
 - Se detectan posibles filtraciones de secretos en el pipeline de CI antes de fusionar código a las ramas principales.
 
 ### Negativas / Mitigaciones
-- El arranque inicial local requiere crear `.env` copiando `.env.example` (`cp .env.example .env`). Esto ya está documentado y automatizado en la guía del desarrollador y en el Makefile.
+- El arranque inicial local requiere crear `.env` desde `.env.example`. Desde el escenario 4 ([ADR 0030](0030-tickets-por-servicio-minimo-privilegio.md)) la plantilla trae `JWT_SECRET`, `TURN_SECRET` e `INTERNAL_API_SECRET` vacíos: `make env-sync` (`scripts/env_sync.py`) los genera al azar y reemplaza los valores de ejemplo de un `.env` viejo, y `env-check` rechaza cualquiera vacío, de menos de 32 bytes o con un marcador de ejemplo (`change-in-prod`, `change-me`, `changeme`). Los servicios aplican la misma regla al arrancar.

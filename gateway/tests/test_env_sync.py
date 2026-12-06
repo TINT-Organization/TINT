@@ -26,12 +26,17 @@ def load_script():
 
 EXAMPLE = """# Comentario de la plantilla
 POSTGRES_PASSWORD=tint
-JWT_SECRET=dev-secret-change-in-prod
+JWT_SECRET=
 
 # Sección nueva
 CHAT_META_PEPPER=chat-meta-dev-pepper-change-me
 LOG_LEVEL=info
 """
+
+
+# Secretos propios de prueba con baja entropía (no deben parecer credenciales a Gitleaks).
+OWN_TURN = "mi-turn-" + "x" * 32
+OWN_JWT = "mi-jwt-" + "y" * 32
 
 
 class EnvSyncTests(unittest.TestCase):
@@ -48,15 +53,36 @@ class EnvSyncTests(unittest.TestCase):
 
     def test_creates_env_from_the_template_when_missing(self):
         added = self.mod.sync(self.env, self.example)
-        self.assertEqual(self.env.read_text(encoding="utf-8"), EXAMPLE)
+        content = self.env.read_text(encoding="utf-8")
+        self.assertEqual(re.sub(r"(?m)^JWT_SECRET=.*$", "JWT_SECRET=", content), EXAMPLE)
         self.assertEqual(added, ["POSTGRES_PASSWORD", "JWT_SECRET", "CHAT_META_PEPPER", "LOG_LEVEL"])
 
+    def test_generates_random_secrets_left_empty_in_the_template(self):
+        # Escenario 4 (ADR 0030): los servicios no arrancan con un secreto vacío o de ejemplo.
+        self.mod.sync(self.env, self.example)
+        first = re.search(r"(?m)^JWT_SECRET=([0-9a-f]{64})$", self.env.read_text(encoding="utf-8"))
+        self.assertIsNotNone(first, "JWT_SECRET debe generarse con 32 bytes aleatorios en hex")
+        other = self.dir / ".env.other"
+        self.mod.sync(other, self.example)
+        self.assertNotIn(first.group(1), other.read_text(encoding="utf-8"), "cada .env tiene su propio secreto")
+
+    def test_replaces_sample_secrets_left_by_an_old_template(self):
+        self.env.write_text(f"JWT_SECRET=dev-secret-change-in-prod\nTURN_SECRET={OWN_TURN}\n", encoding="utf-8")
+        replaced = self.mod.sync(self.env, self.example)
+        content = self.env.read_text(encoding="utf-8")
+        self.assertIn("JWT_SECRET", replaced)
+        self.assertNotIn("change-in-prod", content)
+        self.assertRegex(content, r"(?m)^JWT_SECRET=[0-9a-f]{64}$")
+        self.assertIn(f"TURN_SECRET={OWN_TURN}\n", content, "un secreto propio no se toca")
+        self.assertEqual(content.count("JWT_SECRET="), 1)
+
     def test_appends_only_missing_variables_and_keeps_existing_values(self):
-        self.env.write_text("# mío\nPOSTGRES_PASSWORD=mi-clave\nJWT_SECRET=otro\nEXTRA_LOCAL=1\n", encoding="utf-8")
+        mine = f"# mío\nPOSTGRES_PASSWORD=mi-clave\nJWT_SECRET={OWN_JWT}\nEXTRA_LOCAL=1\n"
+        self.env.write_text(mine, encoding="utf-8")
         added = self.mod.sync(self.env, self.example)
         self.assertEqual(added, ["CHAT_META_PEPPER", "LOG_LEVEL"])
         content = self.env.read_text(encoding="utf-8")
-        self.assertTrue(content.startswith("# mío\nPOSTGRES_PASSWORD=mi-clave\nJWT_SECRET=otro\nEXTRA_LOCAL=1\n"))
+        self.assertTrue(content.startswith(mine))
         self.assertIn("CHAT_META_PEPPER=chat-meta-dev-pepper-change-me\n", content)
         self.assertIn("LOG_LEVEL=info\n", content)
         self.assertEqual(content.count("POSTGRES_PASSWORD="), 1)
