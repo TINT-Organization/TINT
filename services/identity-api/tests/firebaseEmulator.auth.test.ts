@@ -159,7 +159,9 @@ describe('modo emulador activo', () => {
 
   it('el gateway devuelve la identidad de host para el token del emulador', async () => {
     const r = res();
-    await centralTokenCheck(req(unsignedToken()), r, vi.fn());
+    const request = req(unsignedToken());
+    request.headers['x-forwarded-uri'] = '/api/v1/rooms';
+    await centralTokenCheck(request, r, vi.fn());
     expect(r.status).toHaveBeenCalledWith(204);
     expect(r.set).toHaveBeenCalledWith({ 'X-User-Id': 'user-1', 'X-User-Sub': 'emulator-uid-1', 'X-User-Role': 'host' });
   });

@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { isTokenRevoked } from '../modules/tokens/revocation.js';
-import { acceptedAudiences, audienceForRoute } from '../modules/auth/audiences.js';
+import { acceptedAudiences, audienceForRoute, normalizeRoutePath } from '../modules/auth/audiences.js';
 import { verifyOwnToken } from '../modules/auth/ownToken.js';
 import { requireAuthHost } from './auth.js';
 
@@ -24,7 +24,7 @@ function forwardedUri(req: Request) {
  */
 function websocketToken(req: Request) {
   const uri = forwardedUri(req);
-  if (!uri || !uri.startsWith('/ws/')) return null;
+  if (!uri || !normalizeRoutePath(uri)?.startsWith('/ws/')) return null;
   const query = uri.indexOf('?');
   if (query < 0) return null;
   return new URLSearchParams(uri.slice(query + 1)).get('token') || null;
