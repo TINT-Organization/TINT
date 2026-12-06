@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	secret = "test-secret"
+	secret = "test-secret-xxxxxxxxxxxxxxxxxxxxxx"
 	iss    = "tint-identity"
 	aud    = "tint:room"
 	room   = "room-1"
@@ -190,7 +190,12 @@ func TestVerifyAudiencePerService(t *testing.T) {
 		ok     bool
 	}{
 		{"propia", "", own, true},
-		{"propia en lista", "", []string{"tint:otra", own}, true},
+		{"propia en lista de uno", "", []string{own}, true},
+		// ADR 0030 descartó los tickets con varias audiencias: identity-api
+		// emite siempre un aud de un solo valor, así que una lista con más de
+		// uno se rechaza aunque contenga la propia.
+		{"propia en lista de varias", "", []string{"tint:otra", own}, false},
+		{"propia y legada en lista", legacy, []string{own, legacy}, false},
 		{"analytics", legacy, "tint:analytics", false},
 		{"voice", legacy, "tint:voice", false},
 		{"social", legacy, "tint:social", false},
@@ -202,7 +207,8 @@ func TestVerifyAudiencePerService(t *testing.T) {
 		{"legada con la variable vacía", "", legacy, false},
 		{"legada en lista con la variable vacía", "", []string{legacy}, false},
 		{"legada con la variable definida", legacy, legacy, true},
-		{"legada en lista con la variable definida", legacy, []string{"tint:voice", legacy}, true},
+		{"legada en lista de uno con la variable definida", legacy, []string{legacy}, true},
+		{"legada en lista de varias con la variable definida", legacy, []string{"tint:voice", legacy}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

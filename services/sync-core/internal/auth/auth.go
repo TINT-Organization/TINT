@@ -77,15 +77,13 @@ func NewVerifier(secret, issuer, audience, legacyAudience string) *Verifier {
 // ErrInvalidToken, igual que un iss o una firma incorrectos.
 var errAudience = errors.New("audiencia no aceptada")
 
-// acceptsAudience indica si alguna audiencia del token (string o lista,
-// RFC 7519 §4.1.3) es una de las aceptadas. Las cadenas vacías nunca valen.
+// acceptsAudience indica si la audiencia del token es una de las aceptadas.
+// RFC 7519 §4.1.3 admite string o lista, pero ADR 0030 descartó los tickets
+// con varias audiencias (un ticket robado abriría varios servicios) e
+// identity-api emite siempre un solo valor: una lista de más de un elemento
+// se rechaza aunque contenga la propia. Las cadenas vacías nunca valen.
 func (v *Verifier) acceptsAudience(aud jwt.ClaimStrings) bool {
-	for _, a := range aud {
-		if a != "" && slices.Contains(v.audiences, a) {
-			return true
-		}
-	}
-	return false
+	return len(aud) == 1 && aud[0] != "" && slices.Contains(v.audiences, aud[0])
 }
 
 // Verify valida firma, algoritmo, iss, aud, exp y que el token sea de roomID.
