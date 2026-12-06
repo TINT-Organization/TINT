@@ -4,8 +4,8 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    // El schema de env exige FIREBASE_PROJECT_ID: proveerlo en tests.
-    env: { FIREBASE_PROJECT_ID: 'test-project' },
+    // El schema de env exige FIREBASE_PROJECT_ID y un JWT_SECRET de 32 bytes o más: proveerlos en tests.
+    env: { FIREBASE_PROJECT_ID: 'test-project', JWT_SECRET: 'test-jwt-secret-0123456789abcdef0123456789' },
     coverage: {
       provider: 'v8',
       reporter: ['text', 'lcov', 'json-summary'],

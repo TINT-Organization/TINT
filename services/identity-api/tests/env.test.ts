@@ -1,7 +1,8 @@
-import { describe, it, expect } from 'vitest';
-import { parseEnv } from '../src/config/env.js';
+import { describe, it, expect, vi } from 'vitest';
+import { loadEnv, parseEnv } from '../src/config/env.js';
 
-const base = { FIREBASE_PROJECT_ID: 'demo-tint' };
+const SECRET = 'test-jwt-secret-0123456789abcdef0123456789';
+const base = { FIREBASE_PROJECT_ID: 'demo-tint', JWT_SECRET: SECRET };
 
 describe('parseEnv: modo Firebase Auth Emulator (ADR 0024)', () => {
   it('sin FIREBASE_AUTH_EMULATOR_HOST el modo emulador queda desactivado', () => {
@@ -32,6 +33,7 @@ describe('parseEnv: modo Firebase Auth Emulator (ADR 0024)', () => {
     expect(() =>
       parseEnv({
         FIREBASE_PROJECT_ID: 'tint-login',
+        JWT_SECRET: SECRET,
         NODE_ENV: 'development',
         FIREBASE_AUTH_EMULATOR_HOST: 'localhost:9099',
       }),
@@ -39,7 +41,7 @@ describe('parseEnv: modo Firebase Auth Emulator (ADR 0024)', () => {
   });
 
   it('producción sin emulador arranca normalmente', () => {
-    expect(parseEnv({ FIREBASE_PROJECT_ID: 'tint-login', NODE_ENV: 'production' }).NODE_ENV).toBe('production');
+    expect(parseEnv({ FIREBASE_PROJECT_ID: 'tint-login', NODE_ENV: 'production', JWT_SECRET: SECRET }).NODE_ENV).toBe('production');
   });
 });
 
@@ -62,5 +64,71 @@ describe('parseEnv: audiencias por servicio (ADR 0030)', () => {
     expect(parseEnv({ ...base }).SERVICE_TICKET_TTL_SECONDS).toBe(600);
     expect(parseEnv({ ...base, SERVICE_TICKET_TTL_SECONDS: '120' }).SERVICE_TICKET_TTL_SECONDS).toBe(120);
     expect(() => parseEnv({ ...base, SERVICE_TICKET_TTL_SECONDS: '0' })).toThrow();
+  });
+});
+
+describe('parseEnv: JWT_SECRET falla rápido (escenario 4)', () => {
+  it.each(['development', 'test', 'production'])('sin JWT_SECRET no arranca (NODE_ENV=%s)', (nodeEnv) => {
+    expect(() => parseEnv({ FIREBASE_PROJECT_ID: 'demo-tint', NODE_ENV: nodeEnv })).toThrow(/JWT_SECRET/);
+  });
+
+  it.each([
+    ['vacío', ''],
+    ['solo espacios', '      '],
+    ['de menos de 32 bytes', 'a'.repeat(31)],
+    ['el valor de ejemplo', 'dev-secret-change-in-prod'],
+    ['con change-in-prod largo', 'x'.repeat(40) + 'CHANGE-IN-PROD'],
+    ['con change-me', 'please-Change-Me-0123456789abcdef0123456789'],
+    ['con changeme', 'CHANGEME-0123456789abcdef0123456789abcdef'],
+  ])('rechaza un JWT_SECRET %s', (_label, secret) => {
+    expect(() => parseEnv({ ...base, JWT_SECRET: secret })).toThrow(/JWT_SECRET/);
+  });
+
+  it('el mensaje de error nunca incluye el valor del secreto', () => {
+    const secret = 'mi-secreto-change-me-0123456789abcdef0123';
+    try {
+      parseEnv({ ...base, JWT_SECRET: secret });
+      expect.unreachable();
+    } catch (err) {
+      expect(String((err as Error).message)).not.toContain(secret);
+    }
+  });
+
+  it('cuenta bytes, no caracteres', () => {
+    // 16 caracteres de 2 bytes = 32 bytes.
+    expect(parseEnv({ ...base, JWT_SECRET: 'ñ'.repeat(16) }).JWT_SECRET).toBe('ñ'.repeat(16));
+    expect(() => parseEnv({ ...base, JWT_SECRET: 'ñ'.repeat(15) + 'a' })).toThrow(/JWT_SECRET/);
+  });
+
+  it('acepta un secreto de 32 bytes o más', () => {
+    expect(parseEnv({ ...base, JWT_SECRET: 'a'.repeat(32) }).JWT_SECRET).toBe('a'.repeat(32));
+    expect(parseEnv({ ...base }).JWT_SECRET).toBe(SECRET);
+  });
+
+  it('JWT_AUDIENCE no puede quedar vacía', () => {
+    expect(() => parseEnv({ ...base, JWT_AUDIENCE: '' })).toThrow(/JWT_AUDIENCE/);
+    expect(() => parseEnv({ ...base, JWT_AUDIENCE: '   ' })).toThrow(/JWT_AUDIENCE/);
+  });
+});
+
+describe('loadEnv: arranque', () => {
+  it('con un entorno válido devuelve la configuración', () => {
+    const exit = vi.fn() as unknown as (code: number) => never;
+    expect(loadEnv({ ...base }, { exit, log: vi.fn() }).JWT_SECRET).toBe(SECRET);
+    expect(exit).not.toHaveBeenCalled();
+  });
+
+  it('con un JWT_SECRET inválido registra el motivo (sin el valor) y sale con código distinto de 0', () => {
+    const secret = 'dev-secret-change-in-prod';
+    const exit = vi.fn(() => {
+      throw new Error('exit');
+    }) as unknown as (code: number) => never;
+    const log = vi.fn();
+    expect(() => loadEnv({ ...base, JWT_SECRET: secret }, { exit, log })).toThrow('exit');
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(log).toHaveBeenCalledTimes(1);
+    const [message, fields] = log.mock.calls[0];
+    expect(JSON.stringify([message, fields])).toContain('JWT_SECRET');
+    expect(JSON.stringify([message, fields])).not.toContain(secret);
   });
 });
