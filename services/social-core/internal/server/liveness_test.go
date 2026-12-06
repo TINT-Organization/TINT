@@ -16,7 +16,7 @@ import (
 // caída) quedaba en la sala para siempre y nunca se emitía su "salió".
 // El ping periódico la detecta, la cierra y dispara el aviso de salida.
 func TestSocialDropsUnresponsiveClient(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.LeaveGrace = 10 * time.Millisecond
 	// Holgura para que B (que sí lee) conteste a tiempo incluso con -race.
@@ -49,7 +49,7 @@ func TestSocialDropsUnresponsiveClient(t *testing.T) {
 // se corta el socket y el handler termina (antes el escritor moría en
 // silencio y la conexión quedaba en la sala).
 func TestSocialWriteTimeoutDropsClient(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.WriteTimeout = 50 * time.Millisecond
 	srv := httptest.NewServer(NewRouterWithDeps(deps))
@@ -72,7 +72,7 @@ func TestSocialWriteTimeoutDropsClient(t *testing.T) {
 // Las entradas de presencia nunca se borraban (memoria sin cota). Tras la
 // gracia sin reingreso, la entrada y la sala vacía desaparecen.
 func TestPresenceEntriesAreDeleted(t *testing.T) {
-	d := testDeps("s")
+	d := testDeps(testSecret)
 	d.LeaveGrace = 5 * time.Millisecond
 	claims := auth.Claims{Subject: "u1", Nick: "Ana"}
 	d.presenceJoin("r1", "u1", d.now())

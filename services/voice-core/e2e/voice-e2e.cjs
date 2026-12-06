@@ -15,6 +15,9 @@ const VOICE_HTTP = process.env.VOICE_HTTP || 'http://localhost:8085';
 const ROOM = `e2e-voz-${Date.now()}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const SECRET = process.env.JWT_SECRET;
+if (!SECRET) throw new Error('JWT_SECRET es obligatoria (la misma que usa voice-core)');
+
 const b64url = (buf) => Buffer.from(buf).toString('base64url');
 function token(nick, role = 'participant') {
   const now = Math.floor(Date.now() / 1000);
@@ -31,7 +34,7 @@ function token(nick, role = 'participant') {
   const head = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const body = b64url(JSON.stringify(claims));
   const sig = crypto
-    .createHmac('sha256', process.env.JWT_SECRET || 'dev-secret-change-in-prod')
+    .createHmac('sha256', SECRET)
     .update(`${head}.${body}`)
     .digest();
   return { token: `${head}.${body}.${b64url(sig)}`, sub: claims.sub };

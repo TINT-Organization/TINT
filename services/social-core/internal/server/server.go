@@ -40,8 +40,12 @@ const (
 	reactionWindowMillisEnv = "SOCIAL_REACTION_WINDOW_MS"
 )
 
-// ErrMissingSecret indica que no se configuró JWT_SECRET.
-var ErrMissingSecret = errors.New("JWT_SECRET es obligatorio")
+var (
+	// ErrMissingSecret indica que no se configuró JWT_SECRET.
+	ErrMissingSecret = auth.ErrMissingSecret
+	// ErrEmptyAudience indica JWT_AUDIENCE definida pero vacía.
+	ErrEmptyAudience = errors.New("JWT_AUDIENCE está definida pero vacía")
+)
 
 // Addr resuelve la dirección de escucha a partir del entorno.
 func Addr(getenv func(string) string) string {
@@ -51,10 +55,13 @@ func Addr(getenv func(string) string) string {
 	return defaultAddr
 }
 
-// Run arranca el servidor HTTP y bloquea hasta que falle.
-func Run(getenv func(string) string) error {
-	if getenv("JWT_SECRET") == "" {
-		return ErrMissingSecret // falla cerrado: nunca verificar con clave vacía
+// Run arranca el servidor HTTP y bloquea hasta que falle. lookup es
+// os.LookupEnv (inyectable en pruebas). Falla rápido, sin arrancar, si
+// JWT_SECRET es inseguro o JWT_AUDIENCE está definida pero vacía.
+func Run(lookup func(string) (string, bool)) error {
+	getenv := func(k string) string { v, _ := lookup(k); return v }
+	if err := checkEnv(lookup); err != nil {
+		return err
 	}
 	addr := Addr(getenv)
 	deps := DefaultDeps(getenv)
@@ -67,6 +74,18 @@ func Run(getenv func(string) string) error {
 	}
 	slog.Info("social-core escuchando", "addr", addr)
 	return http.ListenAndServe(addr, NewRouterWithDeps(deps))
+}
+
+// checkEnv valida la configuración de seguridad antes de arrancar.
+func checkEnv(lookup func(string) (string, bool)) error {
+	secret, _ := lookup("JWT_SECRET")
+	if err := auth.CheckSecret(secret); err != nil {
+		return err
+	}
+	if aud, ok := lookup("JWT_AUDIENCE"); ok && strings.TrimSpace(aud) == "" {
+		return ErrEmptyAudience
+	}
+	return nil
 }
 
 // DefaultDeps cablea memoria o Redis según REDIS_URL.
@@ -87,10 +106,8 @@ func DefaultDeps(getenv func(string) string) *Deps {
 		History:           history,
 		JWTSecret:         getenv("JWT_SECRET"),
 		JWTIssuer:         or(getenv("JWT_ISSUER"), auth.DefaultIssuer),
-		JWTAudience:       or(getenv("JWT_AUDIENCE"), auth.DefaultAudience),
+		JWTAudience:       or(strings.TrimSpace(getenv("JWT_AUDIENCE")), auth.DefaultAudience),
 		JWTLegacyAudience: strings.TrimSpace(getenv("JWT_LEGACY_AUDIENCE")),
-		FirebaseProjectID: getenv("FIREBASE_PROJECT_ID"),
-		HostKeys:          auth.NewGoogleCerts("", nil),
 		AllowedOrigins:    splitList(or(getenv("ALLOWED_ORIGINS"), defaultOrigins)),
 		ReactionBuckets:   reactions.NewBuckets(),
 		ReactionLimit:     configuredLimiter(getenv, reactionLimitEnv, defaultReactionLimit, defaultReactionWindow),

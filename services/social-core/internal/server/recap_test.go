@@ -41,7 +41,7 @@ func react(t *testing.T, c *websocket.Conn, col *collector, emoji string, pos in
 }
 
 func TestRecapAcrossReplicas(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	var processed atomic.Int64
 	urlA, urlB := recapReplica(t, mr, secret, &processed), recapReplica(t, mr, secret, &processed)
@@ -123,7 +123,7 @@ func TestRecapAcrossReplicas(t *testing.T) {
 }
 
 func TestRecapUnavailableWithoutRedis(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	url := laserURL(t, testDeps(secret))
 	g, colG := joinCol(t, url, guestTokenAs(t, secret, "guest:beto", "Beto", "r1", exp0()))
 	defer g.Close(websocket.StatusNormalClosure, "")
@@ -134,7 +134,7 @@ func TestRecapUnavailableWithoutRedis(t *testing.T) {
 }
 
 func TestRecapRequestRateLimited(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	url, _ := redisReplica(t, mr, secret, clock, timers)

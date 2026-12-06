@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { env } from '../../config/env.js';
 import { v4 as uuidv4 } from 'uuid';
-import { legacyAudienceOr, serviceAudience, type TicketService } from './audiences.js';
+import { serviceAudience, type TicketService } from './audiences.js';
 
 export interface GuestTokenPayload {
   sub: string;
@@ -16,13 +16,12 @@ export interface GuestTokenPayload {
 }
 
 /**
- * Guest token (sesión del invitado, 4 h). Su audiencia es la de identity-api (`tint:api`) o, mientras
- * dure la transición de ADR 0030 (`JWT_LEGACY_AUDIENCE` con valor), la legada: la web vieja lo usa
- * directamente en los WebSocket.
+ * Guest token (sesión del invitado, 4 h). Su audiencia es la de identity-api (`tint:api`): solo sirve
+ * contra identity-api; para cada servicio el invitado pide su ticket (ADR 0030).
  */
 export function issueGuestToken(roomId: string, nick: string): { token: string; payload: GuestTokenPayload } {
   const now = Math.floor(Date.now() / 1000);
-  const ttlHours = parseInt(env.GUEST_TOKEN_TTL_HOURS, 10);
+  const ttlHours = env.GUEST_TOKEN_TTL_HOURS;
   const exp = now + ttlHours * 60 * 60;
   const payload: GuestTokenPayload = {
     sub: `guest:${uuidv4()}`,
@@ -31,7 +30,7 @@ export function issueGuestToken(roomId: string, nick: string): { token: string; 
     nick: nick.trim(),
     jti: uuidv4(),
     iss: env.JWT_ISSUER,
-    aud: legacyAudienceOr(env.JWT_AUDIENCE),
+    aud: env.JWT_AUDIENCE,
     exp,
     iat: now,
   };
@@ -39,7 +38,7 @@ export function issueGuestToken(roomId: string, nick: string): { token: string; 
   return { token, payload };
 }
 
-export interface SyncTicketPayload {
+export interface HostTicketPayload {
   sub: string;
   room_id: string;
   role: 'host';
@@ -57,15 +56,12 @@ export interface HostTicketIdentity {
   nick?: string | null;
 }
 
-export interface SyncTicketInput extends HostTicketIdentity {
-  /** Audiencia del ticket: la del servicio destino (o la legada durante la transición). */
+export interface HostTicketInput extends HostTicketIdentity {
+  /** Audiencia del ticket: la del servicio destino (`tint:<service>`). */
   audience: string;
-  /** Vida en segundos; por defecto `SYNC_TICKET_TTL_SECONDS`. */
+  /** Vida en segundos; por defecto `SERVICE_TICKET_TTL_SECONDS`. */
   ttlSeconds?: number;
 }
-
-export type HostTicketPayload = SyncTicketPayload;
-export type HostTicketInput = SyncTicketInput;
 
 /**
  * Ticket de host de corta duración (HS256, mismo secreto que los guest tokens). Lo usan los
@@ -73,8 +69,8 @@ export type HostTicketInput = SyncTicketInput;
  */
 export function generateHostTicket({ userId, roomId, nick, audience, ttlSeconds }: HostTicketInput): { token: string; expiresAt: Date } {
   const now = Math.floor(Date.now() / 1000);
-  const exp = now + (ttlSeconds ?? env.SYNC_TICKET_TTL_SECONDS);
-  const payload: SyncTicketPayload = {
+  const exp = now + (ttlSeconds ?? env.SERVICE_TICKET_TTL_SECONDS);
+  const payload: HostTicketPayload = {
     sub: userId,
     room_id: roomId,
     role: 'host',
@@ -89,9 +85,6 @@ export function generateHostTicket({ userId, roomId, nick, audience, ttlSeconds 
   return { token, expiresAt: new Date(exp * 1000) };
 }
 
-/** Sync-ticket para /ws/sync: mismo ticket de host. */
-export const generateSyncTicket = generateHostTicket;
-
 export interface ServiceTicket {
   token: string;
   expiresAt: Date;
@@ -101,11 +94,7 @@ export interface ServiceTicket {
 /** Ticket de host para un solo servicio (ADR 0030): `aud = tint:<service>`, jti nuevo. */
 export function issueHostServiceTicket(identity: HostTicketIdentity, service: TicketService): ServiceTicket {
   const audience = serviceAudience(service);
-  const { token, expiresAt } = generateHostTicket({
-    ...identity,
-    audience,
-    ttlSeconds: env.SERVICE_TICKET_TTL_SECONDS,
-  });
+  const { token, expiresAt } = generateHostTicket({ ...identity, audience });
   return { token, expiresAt, audience };
 }
 

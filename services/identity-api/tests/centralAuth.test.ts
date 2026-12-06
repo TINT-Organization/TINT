@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import { centralTokenCheck } from '../src/middlewares/centralAuth.js';
 import { env } from '../src/config/env.js';
+import { logger } from '../src/logging.js';
+import { auditDenied } from '../src/modules/audit/audit.events.js';
+
+vi.mock('../src/modules/audit/audit.events.js', () => ({
+  auditDenied: vi.fn(async () => undefined),
+}));
 
 vi.mock('../src/modules/tokens/revocation.js', () => ({
   isTokenRevoked: vi.fn(async () => false),
@@ -24,8 +30,8 @@ function mockResponse() {
   return response;
 }
 
-function requestWithToken(token: string) {
-  return { headers: { authorization: `Bearer ${token}` } } as any;
+function requestWithToken(token: string, uri = '/api/v1/rooms/room-1') {
+  return { headers: { authorization: `Bearer ${token}`, 'x-forwarded-uri': uri } } as any;
 }
 
 describe('centralTokenCheck', () => {
@@ -83,6 +89,44 @@ function roomToken(
 }
 
 const ticket = (audience: string, expiresIn: string | number = '5m') => roomToken({}, expiresIn, env.JWT_SECRET, audience);
+
+describe('centralTokenCheck · exp obligatorio (escenario 4)', () => {
+  const claims = { sub: 'guest:1', role: 'participant', room_id: 'room-1', nick: 'Ada', jti: 'jti-1' };
+  const noExp = (audience: string) =>
+    jwt.sign(claims, env.JWT_SECRET, { algorithm: 'HS256', issuer: env.JWT_ISSUER, audience });
+
+  it('rechaza con 401 un HS256 sin exp en una ruta REST', async () => {
+    const response = mockResponse();
+    await centralTokenCheck(
+      { headers: { authorization: `Bearer ${noExp('tint:api')}`, 'x-forwarded-uri': '/api/v1/rooms/room-1' } } as any,
+      response,
+      vi.fn(),
+    );
+    expect(response.status).toHaveBeenCalledWith(401);
+  });
+
+  it('rechaza con 401 un HS256 sin exp en un handshake /ws/* (aunque allí se ignore la caducidad)', async () => {
+    const response = mockResponse();
+    await centralTokenCheck(
+      { headers: { 'x-forwarded-uri': `/ws/sync?token=${noExp('tint:sync')}` } } as any,
+      response,
+      vi.fn(),
+    );
+    expect(response.status).toHaveBeenCalledWith(401);
+  });
+
+  it('rechaza con 401 un exp no numérico', async () => {
+    // Payload en texto: jsonwebtoken no valida los claims y deja pasar un exp de texto.
+    const token = jwt.sign(
+      JSON.stringify({ ...claims, exp: '9999999999', iss: env.JWT_ISSUER, aud: 'tint:sync' }),
+      env.JWT_SECRET,
+      { algorithm: 'HS256' },
+    );
+    const response = mockResponse();
+    await centralTokenCheck({ headers: { 'x-forwarded-uri': `/ws/sync?token=${token}` } } as any, response, vi.fn());
+    expect(response.status).toHaveBeenCalledWith(401);
+  });
+});
 
 describe('centralTokenCheck · WebSocket handshakes', () => {
   it('accepts the room token from the ?token= query of a /ws/* upgrade', async () => {
@@ -162,10 +206,6 @@ describe('centralTokenCheck · audiencia por ruta (ADR 0030)', () => {
     vi.mocked(isTokenRevoked).mockResolvedValue(false);
   });
 
-  afterEach(() => {
-    env.JWT_LEGACY_AUDIENCE = undefined;
-  });
-
   const routes: Array<[string, string, boolean]> = [
     ['/ws/sync', 'tint:sync', true],
     ['/ws/social', 'tint:social', true],
@@ -192,23 +232,51 @@ describe('centralTokenCheck · audiencia por ruta (ADR 0030)', () => {
     }
   });
 
-  it('acepta la audiencia legada en cualquier ruta solo mientras JWT_LEGACY_AUDIENCE tenga valor (AC5)', async () => {
+  it('rechaza la audiencia legada tint:room en cualquier ruta (AC5, cierre de la transición)', async () => {
     expect(await check('/ws/sync', ticket('tint:room'), true)).toBe(401);
     expect(await check('/api/v1/voice/rooms/room-1/mutes/u', ticket('tint:room'))).toBe(401);
-    env.JWT_LEGACY_AUDIENCE = 'tint:room';
-    expect(await check('/ws/sync', ticket('tint:room'), true)).toBe(204);
-    expect(await check('/api/v1/voice/rooms/room-1/mutes/u', ticket('tint:room'))).toBe(204);
-    expect(await check('/api/v1/rooms/room-1/playback', ticket('tint:room'))).toBe(204);
+    expect(await check('/api/v1/rooms/room-1/playback', ticket('tint:room'))).toBe(401);
   });
 
   it('un /ws/* que no es de ningún servicio se rechaza (falla cerrado)', async () => {
     expect(await check('/ws/otro', ticket('tint:api'), true)).toBe(401);
   });
 
-  it('sin X-Forwarded-Uri espera la audiencia de identity-api', async () => {
-    const response = mockResponse();
-    await centralTokenCheck(requestWithToken(ticket('tint:sync')), response, vi.fn());
-    expect(response.status).toHaveBeenCalledWith(401);
+  it('sin X-Forwarded-Uri (o vacía) responde 401 con cualquier token (falla cerrado)', async () => {
+    for (const token of [ticket('tint:api'), ticket('tint:sync'), firebaseToken()]) {
+      for (const headers of [{}, { 'x-forwarded-uri': '' }]) {
+        const response = mockResponse();
+        await centralTokenCheck({ headers: { ...headers, authorization: `Bearer ${token}` } } as any, response, vi.fn());
+        expect(response.status).toHaveBeenCalledWith(401);
+      }
+    }
+  });
+
+  const disguised = [
+    '/api/v1/%73ocial/rooms/room-1/chat',
+    '/API/V1/SOCIAL/rooms/room-1/chat',
+    '/api/v1/rooms/../social/rooms/room-1/chat',
+    '//api/v1/voice/rooms/room-1/mutes/u',
+    '/api/v1/rooms/room-1/%6bpis',
+    '/api/v1/%73tream/whip/room-1',
+  ];
+
+  it.each(disguised)('un guest token tint:api no pasa por la ruta disfrazada %s', async (uri) => {
+    expect(await check(uri, ticket('tint:api'))).toBe(401);
+  });
+
+  it.each(disguised)('el ID token de Firebase no pasa por la ruta disfrazada %s', async (uri) => {
+    expect(await check(uri, firebaseToken())).toBe(401);
+  });
+
+  it('un handshake /WS/SYNC disfrazado exige tint:sync', async () => {
+    expect(await check('/WS/SYNC', ticket('tint:api'), true)).toBe(401);
+    expect(await check('//ws/sync', ticket('tint:api'), true)).toBe(401);
+    expect(await check('/WS/SYNC', ticket('tint:sync'), true)).toBe(204);
+  });
+
+  it('una ruta con codificación mal formada responde 401', async () => {
+    expect(await check('/api/v1/%zz/rooms', ticket('tint:api'))).toBe(401);
   });
 
   it('el ID token de Firebase solo pasa hacia rutas de identity-api', async () => {
@@ -220,5 +288,95 @@ describe('centralTokenCheck · audiencia por ruta (ADR 0030)', () => {
       expect(await check(uri, firebaseToken())).toBe(401);
     }
     expect(requireAuthHost).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Escenario 4: cada rechazo deja rastro (log warn + access.denied), nunca con el token.
+describe('centralTokenCheck · registra y audita los rechazos', () => {
+  let warn: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(async () => {
+    vi.mocked(auditDenied).mockClear();
+    warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const { isTokenRevoked } = await import('../src/modules/tokens/revocation.js');
+    vi.mocked(isTokenRevoked).mockReset();
+    vi.mocked(isTokenRevoked).mockResolvedValue(false);
+  });
+
+  afterEach(() => {
+    warn.mockRestore();
+  });
+
+  async function reject(headers: Record<string, string>, audited = true) {
+    const response = mockResponse();
+    await centralTokenCheck({ headers } as any, response, vi.fn());
+    expect(response.status).toHaveBeenCalledWith(401);
+    expect(warn).toHaveBeenCalledTimes(1);
+    if (audited) {
+      expect(auditDenied).toHaveBeenCalledTimes(1);
+      expect(auditDenied).toHaveBeenCalledWith({});
+    } else {
+      expect(auditDenied).not.toHaveBeenCalled();
+    }
+    return warn.mock.calls[0][1] as Record<string, unknown>;
+  }
+
+  const bearerOn = (uri: string, token: string) => ({ authorization: `Bearer ${token}`, 'x-forwarded-uri': uri });
+  const firebase = `${Buffer.from('{"alg":"RS256","typ":"JWT"}').toString('base64url')}.${Buffer.from('{"sub":"fb"}').toString('base64url')}.firma`;
+
+  it.each([
+    ['bad_signature', () => bearerOn('/api/v1/rooms/room-1', roomToken({}, '5m', 'otro-secreto-xxxxxxxxxxxxxxxxxxxxxxxxxx'))],
+    ['wrong_audience', () => bearerOn('/api/v1/social/rooms/room-1/chat', ticket('tint:api'))],
+    ['wrong_issuer', () => bearerOn('/api/v1/rooms/room-1', jwt.sign({ sub: 'g' }, env.JWT_SECRET, { issuer: 'otro', audience: 'tint:api', expiresIn: 60 }))],
+    ['expired', () => bearerOn('/api/v1/rooms/room-1', ticket('tint:api', -1))],
+    ['missing_exp', () => bearerOn('/api/v1/rooms/room-1', jwt.sign({ sub: 'g' }, env.JWT_SECRET, { issuer: env.JWT_ISSUER, audience: 'tint:api' }))],
+    ['missing_sub', () => bearerOn('/api/v1/rooms/room-1', jwt.sign({ role: 'participant' }, env.JWT_SECRET, { issuer: env.JWT_ISSUER, audience: 'tint:api', expiresIn: 60 }))],
+    ['no_route_audience', () => bearerOn('/ws/otro', ticket('tint:api'))],
+    ['host_token_not_allowed', () => bearerOn('/api/v1/voice/rooms/room-1/mutes/u', firebase)],
+  ])('%s', async (reason, headers) => {
+    const fields = await reject(headers());
+    expect(fields.reason).toBe(reason);
+  });
+
+  // Sin token o con basura no hay intento que auditar: solo log, para que un escaneo anónimo no
+  // inunde audit:events (cada petición sin credencial a /api/* pasa por el forward_auth).
+  it.each([
+    ['missing_token', () => ({ 'x-forwarded-uri': '/api/v1/rooms/room-1' })],
+    ['malformed', () => bearerOn('/api/v1/rooms/room-1', 'no-es-un-jwt')],
+    ['malformed', () => ({ 'x-forwarded-uri': '/ws/sync?room_id=r&token=basura' })],
+  ])('%s solo se registra, no se audita', async (reason, headers) => {
+    const fields = await reject(headers(), false);
+    expect(fields.reason).toBe(reason);
+  });
+
+  it('revoked', async () => {
+    const { isTokenRevoked } = await import('../src/modules/tokens/revocation.js');
+    vi.mocked(isTokenRevoked).mockResolvedValueOnce(true);
+    const fields = await reject(bearerOn('/api/v1/rooms/room-1', ticket('tint:api')));
+    expect(fields.reason).toBe('revoked');
+  });
+
+  it('en /ws/* registra la audiencia esperada y la ruta normalizada, nunca el token ni la query', async () => {
+    const forged = roomToken({}, '5m', 'otro-secreto-xxxxxxxxxxxxxxxxxxxxxxxxxx', 'tint:sync');
+    const fields = await reject({ 'x-forwarded-uri': `/WS/SYNC?room_id=room-1&token=${forged}` });
+    expect(fields).toMatchObject({ reason: 'bad_signature', expected_audience: 'tint:sync', route: '/ws/sync' });
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).not.toContain(forged);
+    expect(logged).not.toContain('token=');
+  });
+
+  it('con una ruta que no se puede normalizar no registra la cabecera cruda', async () => {
+    const token = ticket('tint:api');
+    const fields = await reject(bearerOn('/api/%zz?token=abc', token));
+    expect(fields).toMatchObject({ reason: 'no_route_audience', route: null });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(token);
+  });
+
+  it('un token válido no registra ni audita nada', async () => {
+    const response = mockResponse();
+    await centralTokenCheck({ headers: bearerOn('/api/v1/rooms/room-1', ticket('tint:api')) } as any, response, vi.fn());
+    expect(response.status).toHaveBeenCalledWith(204);
+    expect(warn).not.toHaveBeenCalled();
+    expect(auditDenied).not.toHaveBeenCalled();
   });
 });

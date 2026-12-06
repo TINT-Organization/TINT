@@ -28,7 +28,7 @@ func errorCode(t *testing.T, body []byte) string {
 
 // §6.1: los errores de las rutas nuevas son {error:"UPPER_SNAKE"}.
 func TestChatRESTErrorBodies(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	base, _ := closedReplica(t, mr, secret)
 	if status, body := getChat(t, base, "r1", ""); status != http.StatusUnauthorized || errorCode(t, body) != "UNAUTHORIZED" {
@@ -49,7 +49,7 @@ func TestChatRESTErrorBodies(t *testing.T) {
 // El cohost también lee; el historial es el de la sala, del más antiguo al
 // más nuevo y como máximo 100, aunque el WebSocket solo entregue 50.
 func TestChatRESTCohostAndLimit(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	base, deps := closedReplica(t, mr, secret)
 	ctx := context.Background()
@@ -90,7 +90,7 @@ func TestChatRESTCohostAndLimit(t *testing.T) {
 
 // Sin Redis no hay historial compartido ni revocación: 503 UNAVAILABLE.
 func TestChatRESTUnavailable(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	t.Run("sin redis", func(t *testing.T) {
 		deps := DefaultDeps(func(k string) string { return map[string]string{"JWT_SECRET": secret}[k] })
 		srv := httptest.NewServer(NewRouterWithDeps(deps))

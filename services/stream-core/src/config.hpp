@@ -10,6 +10,9 @@
 
 namespace stream {
 
+// Mínimo de JWT_SECRET (HS256: al menos el tamaño del hash).
+inline constexpr std::size_t kMinJwtSecretBytes = 32;
+
 struct Config {
   std::string host = "0.0.0.0";
   std::uint16_t port = 8086;

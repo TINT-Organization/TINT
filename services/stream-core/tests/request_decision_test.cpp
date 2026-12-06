@@ -25,6 +25,12 @@ class RequestDecision : public ::testing::Test {
     DecisionContext ctx{verifier, revocation, rooms, sessions, origins, 50, kNow};
     return decide(r, ctx);
   }
+  std::optional<AuthRejection> rejection_of(Request r) {
+    DecisionContext ctx{verifier, revocation, rooms, sessions, origins, 50, kNow};
+    std::optional<AuthRejection> rejection;
+    decide(r, ctx, &rejection);
+    return rejection;
+  }
 
   static Request whip(std::string token, std::string sdp = kChromeWhipVideoOffer,
                       std::string path = "/api/v1/stream/rooms/room-1/whip") {
@@ -420,4 +426,66 @@ TEST(OriginAllowed, MatchesHostAndPortOnly) {
   EXPECT_FALSE(origin_allowed("http://localhost:5174", allowed));
   EXPECT_FALSE(origin_allowed("https://tint.example.evil.com", allowed));
   EXPECT_FALSE(origin_allowed("null", allowed));
+}
+
+// --- Escenario 4: motivo de cada rechazo de autorización (para el log del handler) ------------
+
+TEST_F(RequestDecision, ReportsTheExactReasonOfEveryAuthRejection) {
+  auto wrong_aud = guest_claims();
+  wrong_aud["aud"] = "tint:sync";
+  auto expired = host_claims();
+  expired["exp"] = kNow - 1;
+  auto no_bearer = whip(host_token);
+  no_bearer.authorization.clear();
+  struct Case {
+    Request request;
+    std::string reason;
+    std::string route;
+  };
+  const std::string kWhip = "/api/v1/stream/rooms/{room_id}/whip";
+  const std::string kWhep = "/api/v1/stream/rooms/{room_id}/whep";
+  for (const auto& c :
+       {Case{no_bearer, "bearer token required", kWhip},
+        Case{whep(sign_jwt(wrong_aud)), "wrong audience", kWhep},
+        Case{whip(sign_jwt(host_claims(), "otro-secreto-0123456789abcdef0123")), "bad signature", kWhip},
+        Case{whip(sign_jwt(expired)), "token expired", kWhip},
+        Case{whip(sign_jwt(host_claims("room-2"))), "token is for another room", kWhip},
+        Case{whip(sign_jwt(guest_claims())), "only the host can publish", kWhip}}) {
+    auto rejection = rejection_of(c.request);
+    ASSERT_TRUE(rejection) << c.reason;
+    EXPECT_EQ(rejection->reason, c.reason);
+    EXPECT_EQ(rejection->route, c.route) << c.reason;
+    EXPECT_EQ(rejection->room_id, "room-1") << c.reason;
+  }
+}
+
+TEST_F(RequestDecision, ReportsRevokedTokens) {
+  revocation.revoke("jti-host");
+  auto rejection = rejection_of(whip(host_token));
+  ASSERT_TRUE(rejection);
+  EXPECT_EQ(rejection->reason, "token revoked");
+}
+
+TEST_F(RequestDecision, ReportsSessionOfAnotherUserWithItsRoom) {
+  Request r{Method::Delete,
+            "/api/v1/stream/sessions/sess-host",
+            "",
+            "Bearer " + sign_jwt(guest_claims()),
+            "",
+            "",
+            ""};
+  auto rejection = rejection_of(r);
+  ASSERT_TRUE(rejection);
+  EXPECT_EQ(rejection->reason, "session belongs to another user");
+  EXPECT_EQ(rejection->route, "/api/v1/stream/sessions/{session_id}");
+  EXPECT_EQ(rejection->room_id, "room-1");
+}
+
+TEST_F(RequestDecision, NoRejectionWhenAuthorizedOrForOtherErrors) {
+  EXPECT_FALSE(rejection_of(whip(host_token)));
+  auto r = whip(host_token);
+  r.origin = "https://evil.example";
+  EXPECT_FALSE(rejection_of(r)) << "el Origin no es un rechazo del token";
+  rooms.set("room-1", {.stream_enabled = true, .closed = true});
+  EXPECT_FALSE(rejection_of(whip(host_token))) << "410 no es un rechazo del token";
 }

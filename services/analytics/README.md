@@ -213,7 +213,7 @@ sequenceDiagram
     H->>ID: POST /api/v1/rooms/:id/analytics-ticket (ID token de Firebase, dueño)
     ID-->>H: { token, expiresAt } HS256, role host, room_id, jti, 10 min
     H->>API: GET /api/v1/rooms/:id/kpis (Bearer analytics-ticket)
-    API->>API: jwt.decode HS256, iss, aud ∈ {JWT_AUDIENCE, JWT_LEGACY_AUDIENCE si tiene valor}, exige exp, iss, aud y jti; otra audiencia → 401
+    API->>API: jwt.decode HS256, iss, aud ∈ {JWT_AUDIENCE, JWT_LEGACY_AUDIENCE si tiene valor} (lista solo de un elemento), exige exp, iss, aud y jti; otra audiencia → 401 aunque esté caducado (exp se comprueba después)
     API->>R: EXISTS token:revoked:{jti}
     alt Redis no responde
         API-->>H: 503
@@ -323,9 +323,9 @@ Tipos que llegan hoy, por productor: identity-api (`user_login`, `room_created`,
 | Variable | Por defecto | Notas |
 | :--- | :--- | :--- |
 | `DATABASE_URL` | — (**obligatoria**) | La misma base `tint` del resto de servicios |
-| `JWT_SECRET` | — (**obligatoria**) | **Contrato**: el mismo de identity-api |
-| `JWT_ISSUER` / `JWT_AUDIENCE` | `tint-identity` / `tint:analytics` | **Contrato**: `JWT_ISSUER` igual que en identity-api; `JWT_AUDIENCE` es la audiencia propia de analytics ([ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)) |
-| `JWT_LEGACY_AUDIENCE` | — (vacía) | Audiencia legada (`tint:room`) aceptada solo durante la transición del ADR 0030; vacía = desactivada (falla cerrado) |
+| `JWT_SECRET` | — (**obligatoria**) | **Contrato**: el mismo de identity-api. No arranca si, recortado, está vacío, mide menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas); el log dice el motivo, nunca el valor |
+| `JWT_ISSUER` / `JWT_AUDIENCE` | `tint-identity` / `tint:analytics` | **Contrato**: `JWT_ISSUER` igual que en identity-api; `JWT_AUDIENCE` es la audiencia propia de analytics ([ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)); se recorta y, si está definida pero vacía, no arranca |
+| `JWT_LEGACY_AUDIENCE` | — (vacía) | Audiencia legada (`tint:room`) aceptada solo durante la transición del ADR 0030; se recorta y vacía (o solo espacios) = desactivada (falla cerrado) |
 | `REDIS_URL` | `redis://localhost:6379` | |
 | `ANALYTICS_PORT` | `8084` | Entero de 1 a 65535 |
 | `ANALYTICS_ALLOWED_ORIGINS` | `http://localhost:5173` | Lista separada por comas, con esquema |
@@ -341,6 +341,8 @@ En `docker-compose.yml` el servicio `analytics` (`tint-analytics`) toma `JWT_*` 
 ```bash
 # Con docker compose (desde la raíz del monorepo)
 cp .env.example .env
+# analytics no arranca con el JWT_SECRET de ejemplo: pon uno propio (el mismo para identity-api)
+# p. ej. JWT_SECRET=$(openssl rand -hex 32)
 docker compose up -d analytics
 curl http://localhost:8084/healthz
 
@@ -348,7 +350,7 @@ curl http://localhost:8084/healthz
 cd services/analytics
 pip install -r requirements-dev.txt
 DATABASE_URL=postgresql://tint:tint@localhost:5432/tint \
-JWT_SECRET=dev-secret-change-in-prod \
+JWT_SECRET="$(openssl rand -hex 32)" \
 PYTHONPATH=src python -m analytics
 
 # Consultar los KPIs de una sala (el token sale de POST /api/v1/rooms/:id/analytics-ticket)
@@ -387,12 +389,14 @@ Las pruebas unitarias usan dobles (`tests/fakes.py`) para Redis y PostgreSQL. La
 | Código | Cuándo |
 | :--- | :--- |
 | 400 | `bucket_ms` o `step_s` fuera de rango o no numérico |
-| 401 | Sin token, firma inválida, expirado, sin `jti` o revocado |
+| 401 | Sin token, firma inválida, audiencia ajena o en lista de varias, expirado, sin `jti` o revocado (una audiencia ajena responde `token inválido` aunque esté caducada) |
 | 403 | El rol no es `host` o el `room_id` del token no es el de la ruta |
 | 404 | Ruta desconocida |
 | 405 | Método distinto de `GET` (cabecera `Allow: GET, OPTIONS`) |
 | 500 | Error de programación no controlado (`error interno`; el detalle va al log) |
 | 503 | Redis (revocación) o PostgreSQL no disponibles |
+
+Cada 401/403 de auth se registra como `warn` (`acceso rechazado: motivo=… ruta=… estado=… correlation_id=…`) con el motivo interno, que el cliente no ve; nunca se registra el token ni la contraseña del panel.
 
 **Logs.** `logging` a nivel `INFO` con el formato `%(asctime)s %(levelname)s %(name)s %(message)s`. Cada petición HTTP se registra con la IP, el método, la ruta y el estado, **nunca las cabeceras** (el token va en `Authorization`). Mensajes clave: `migraciones aplicadas: ...`, `analytics consumiendo analytics:events; API en :8084`, `reprocesados N eventos pendientes`, `evento X inválido, se descarta: ...`, `KPIs consolidados de la sala X (razón)`, `consolidadas N salas por periodo de gracia`, `purgados N eventos con más de 90 días`, `usuarios activos (DAU/MAU) recalculados para N días` y `fallo procesando un evento; se reintenta en 5 s`.
 

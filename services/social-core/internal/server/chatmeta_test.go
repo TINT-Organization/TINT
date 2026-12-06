@@ -36,7 +36,7 @@ func dialUA(t *testing.T, url, token, ua string) *websocket.Conn {
 }
 
 func TestSocialRecordsMetadataOfAcceptedMessages(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	fixed := time.Date(2026, 11, 2, 18, 0, 0, 0, time.UTC)
 	deps := testDeps(secret)
 	deps.Now = func() time.Time { return fixed }
@@ -66,7 +66,7 @@ func TestSocialRecordsMetadataOfAcceptedMessages(t *testing.T) {
 }
 
 func TestSocialRecordsModerationRejectionsButNotFloods(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	defer rdb.Close()
@@ -124,7 +124,7 @@ func TestSocialRecordsModerationRejectionsButNotFloods(t *testing.T) {
 }
 
 func TestSocialDoesNotRecordRateLimitedMessages(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	got := make(chan chatmeta.Input, 16)
 	deps.RecordChat = func(in chatmeta.Input) { got <- in }
@@ -164,7 +164,7 @@ func TestChatContextReadsTheRoomStateAtThatInstant(t *testing.T) {
 	defer rdb.Close()
 	ctx := context.Background()
 	at := time.Date(2026, 11, 2, 18, 0, 0, 0, time.UTC)
-	deps := testDeps("s")
+	deps := testDeps(testSecret)
 	deps.Moderation = moderation.NewStore(rdb, time.Hour)
 	deps.Recap = recap.NewStore(rdb, time.Hour)
 	live := map[string]bool{"live-1": true}
@@ -192,11 +192,11 @@ func TestChatContextReadsTheRoomStateAtThatInstant(t *testing.T) {
 	}
 
 	// Sin Redis (modo memoria) o con fallos: se guarda lo que se sabe, nunca falla.
-	bare := testDeps("s")
+	bare := testDeps(testSecret)
 	if c := bare.chatContext(ctx, "r", at); c.RoomKind != "watch" || c.PositionMS != nil {
 		t.Errorf("sin Redis = %+v", c)
 	}
-	broken := testDeps("s")
+	broken := testDeps(testSecret)
 	broken.IsLive = func(context.Context, string) (bool, error) { return false, errors.New("redis caído") }
 	if c := broken.chatContext(ctx, "r", at); c.RoomKind != "" {
 		t.Errorf("tipo desconocido debe quedar vacío: %+v", c)
@@ -220,7 +220,7 @@ func TestHealthzReportsChatMetadataWithoutFailing(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			deps := testDeps("s")
+			deps := testDeps(testSecret)
 			deps.ChatMetaHealth = tc.health
 			rec := httptest.NewRecorder()
 			NewRouterWithDeps(deps).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
@@ -255,7 +255,7 @@ func TestDefaultDepsEnablesChatMetadataOnlyWithMongoAndPepper(t *testing.T) {
 	env := func(kv map[string]string) func(string) string {
 		return func(k string) string { return kv[k] }
 	}
-	base := map[string]string{"JWT_SECRET": "s", "REDIS_URL": "redis://" + mr.Addr()}
+	base := map[string]string{"JWT_SECRET": testSecret, "REDIS_URL": "redis://" + mr.Addr()}
 
 	if d := DefaultDeps(env(base)); d.RecordChat != nil || d.ChatMetaHealth != nil {
 		t.Error("sin MONGO_URI no se registran metadatos")
@@ -278,7 +278,7 @@ func TestDefaultDepsEnablesChatMetadataOnlyWithMongoAndPepper(t *testing.T) {
 	if d.chatMeta.retention != 30*24*time.Hour {
 		t.Errorf("retención = %v", d.chatMeta.retention)
 	}
-	onlyMongo := map[string]string{"JWT_SECRET": "s", "MONGO_URI": "mongodb://127.0.0.1:1", "CHAT_META_PEPPER": "p"}
+	onlyMongo := map[string]string{"JWT_SECRET": testSecret, "MONGO_URI": "mongodb://127.0.0.1:1", "CHAT_META_PEPPER": "p"}
 	if d := DefaultDeps(env(onlyMongo)); d.RecordChat != nil {
 		t.Error("sin REDIS_URL no hay cola: no se registran metadatos")
 	}

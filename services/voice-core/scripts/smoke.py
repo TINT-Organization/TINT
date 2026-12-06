@@ -9,7 +9,8 @@ y el escenario de las salas live (ADR 0019) de punta a punta salvo el audio, que
 
 Variables: VOICE_URL (http://localhost:8085), REDIS_HOST/REDIS_PORT (localhost:6379),
 TURN_HOST/TURN_PORT (127.0.0.1:3478),
-JWT_SECRET (si falta, se lee del .env de la raíz o se usa el valor por defecto de compose).
+JWT_SECRET (si falta, se lee del .env de la raíz; voice-core no arranca con uno de ejemplo ni de
+menos de 32 bytes, así que no hay valor por defecto).
 """
 
 import base64
@@ -49,7 +50,10 @@ def env_value(name, default):
 
 
 def jwt_secret():
-    return env_value("JWT_SECRET", "dev-secret-change-in-prod")
+    secret = env_value("JWT_SECRET", "")
+    if not secret:
+        sys.exit("JWT_SECRET no está en el entorno ni en el .env de la raíz")
+    return secret
 
 
 def b64url(data):

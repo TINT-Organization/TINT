@@ -30,9 +30,9 @@ bool non_empty_string(const json& j, const char* key) {
 bool audience_matches(const json& aud, const std::string& expected) {
   if (expected.empty()) return false;  // una audiencia sin configurar nunca acepta nada
   if (aud.is_string()) return aud.get_ref<const std::string&>() == expected;
-  for (const auto& item : aud)
-    if (item.is_string() && item.get_ref<const std::string&>() == expected) return true;
-  return false;
+  // ADR 0030 descartó los tickets con varias audiencias: una lista solo vale con un único elemento.
+  return aud.is_array() && aud.size() == 1 && aud[0].is_string() &&
+         aud[0].get_ref<const std::string&>() == expected;
 }
 
 }  // namespace

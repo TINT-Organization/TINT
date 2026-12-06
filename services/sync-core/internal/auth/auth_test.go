@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	secret = "test-secret"
+	secret = "test-secret-xxxxxxxxxxxxxxxxxxxxxx"
 	iss    = "tint-identity"
 	aud    = "tint:room"
 	room   = "room-1"
@@ -190,7 +190,12 @@ func TestVerifyAudiencePerService(t *testing.T) {
 		ok     bool
 	}{
 		{"propia", "", own, true},
-		{"propia en lista", "", []string{"tint:otra", own}, true},
+		{"propia en lista de uno", "", []string{own}, true},
+		// ADR 0030 descartó los tickets con varias audiencias: identity-api
+		// emite siempre un aud de un solo valor, así que una lista con más de
+		// uno se rechaza aunque contenga la propia.
+		{"propia en lista de varias", "", []string{"tint:otra", own}, false},
+		{"propia y legada en lista", legacy, []string{own, legacy}, false},
 		{"analytics", legacy, "tint:analytics", false},
 		{"voice", legacy, "tint:voice", false},
 		{"social", legacy, "tint:social", false},
@@ -202,7 +207,8 @@ func TestVerifyAudiencePerService(t *testing.T) {
 		{"legada con la variable vacía", "", legacy, false},
 		{"legada en lista con la variable vacía", "", []string{legacy}, false},
 		{"legada con la variable definida", legacy, legacy, true},
-		{"legada en lista con la variable definida", legacy, []string{"tint:voice", legacy}, true},
+		{"legada en lista de uno con la variable definida", legacy, []string{legacy}, true},
+		{"legada en lista de varias con la variable definida", legacy, []string{"tint:voice", legacy}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -238,5 +244,48 @@ func TestVerifyExpiredForeignAudience(t *testing.T) {
 	})
 	if _, err := v.Verify(tok, room); !errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrTokenExpired) {
 		t.Errorf("err = %v, want ErrInvalidToken sin ErrTokenExpired", err)
+	}
+}
+
+// Reason clasifica el rechazo para el log del handshake sin exponer el token.
+func TestReason(t *testing.T) {
+	v := NewVerifier(secret, iss, "tint:sync", "")
+	v.now = func() time.Time { return now }
+	own := func(c jwt.MapClaims) { c["aud"] = "tint:sync" }
+	tests := []struct {
+		name  string
+		token string
+		room  string
+		want  string
+	}{
+		{"malformado", "basura", room, "malformed"},
+		{"firma", sign(t, jwt.SigningMethodHS256, []byte("otro-secreto-xxxxxxxxxxxxxxxxxxxx"), own), room, "signature"},
+		{"algoritmo", sign(t, jwt.SigningMethodHS512, []byte(secret), own), room, "signature"},
+		{"audiencia ajena", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) { c["aud"] = "tint:voice" }), room, "audience"},
+		{"audiencia ajena y expirado", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) {
+			c["aud"] = "tint:voice"
+			c["exp"] = now.Add(-time.Minute).Unix()
+		}), room, "audience"},
+		{"varias audiencias", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) { c["aud"] = []string{"tint:sync", "tint:voice"} }), room, "audience"},
+		{"emisor", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) { own(c); c["iss"] = "otro" }), room, "issuer"},
+		{"sin exp", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) { own(c); delete(c, "exp") }), room, "missing_claim"},
+		{"sin sub", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) { own(c); delete(c, "sub") }), room, "missing_claim"},
+		{"expirado", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) { own(c); c["exp"] = now.Add(-time.Minute).Unix() }), room, "expired"},
+		{"otra sala", sign(t, jwt.SigningMethodHS256, []byte(secret), own), "room-2", "room_mismatch"},
+		{"rol", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) { own(c); c["role"] = "admin" }), room, "unknown_role"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := v.Verify(tt.token, tt.room)
+			if got := Reason(err); got != tt.want {
+				t.Errorf("Reason(%v) = %q, want %q", err, got, tt.want)
+			}
+		})
+	}
+	if got := Reason(nil); got != "" {
+		t.Errorf("Reason(nil) = %q, want vacío", got)
+	}
+	if got := Reason(errors.New("otro")); got != "invalid" {
+		t.Errorf("Reason(desconocido) = %q, want invalid", got)
 	}
 }

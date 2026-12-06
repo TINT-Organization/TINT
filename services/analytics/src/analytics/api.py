@@ -6,9 +6,11 @@ Lectura diferida para el host: nunca tiempo real ni eventos crudos. La lógica v
 
 Auth: `Authorization: Bearer <analytics-ticket>` HS256 emitido por identity-api (`iss`, `aud`,
 `exp` y `jti` obligatorios), `role == "host"` y `room_id` igual al de la ruta. El `aud` (texto o
-lista) debe incluir la audiencia propia del servicio (`JWT_AUDIENCE`, `tint:analytics`) o, solo
-durante la transición del ADR 0030 y si tiene valor, `JWT_LEGACY_AUDIENCE`; un ticket de otro
-servicio (`tint:sync`, `tint:voice`…) es un token inválido → 401. Si existe
+lista de un solo elemento) debe ser la audiencia propia del servicio (`JWT_AUDIENCE`,
+`tint:analytics`) o, solo durante la transición del ADR 0030 y si tiene valor,
+`JWT_LEGACY_AUDIENCE`; un ticket de otro servicio (`tint:sync`, `tint:voice`…) o con varias
+audiencias es un token inválido → 401, aunque además esté caducado (la audiencia se comprueba
+antes que `exp`). Si existe
 `token:revoked:{jti}` → 401; si Redis no responde → 503 (falla cerrado).
 
 Aparte, `GET /api/v1/analytics/overview` entrega el panel de negocio (DAU/MAU, volumen de
@@ -22,6 +24,7 @@ import hmac
 import json
 import logging
 import re
+import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -85,11 +88,41 @@ class Response:
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, message: str, headers: dict[str, str] | None = None):
+    def __init__(
+        self,
+        status: int,
+        message: str,
+        headers: dict[str, str] | None = None,
+        rejection: str | None = None,
+    ):
         super().__init__(message)
         self.status = status
         self.message = message
         self.headers = headers or {}
+        # Motivo interno de un rechazo de auth: va al log, nunca al cliente (que solo ve un
+        # mensaje genérico para no revelar si la firma era válida).
+        self.rejection = rejection
+
+
+class AuthRejected(ApiError):
+    def __init__(self, status: int, message: str, rejection: str):
+        super().__init__(status, message, rejection=rejection)
+
+
+# Motivo de log por excepción de PyJWT; el cliente siempre ve "token inválido".
+JWT_REJECTIONS: tuple[tuple[type[jwt.InvalidTokenError], str], ...] = (
+    (jwt.InvalidAudienceError, "audiencia ajena"),
+    (jwt.InvalidIssuerError, "emisor ajeno"),
+    (jwt.InvalidSignatureError, "firma inválida"),
+    (jwt.InvalidAlgorithmError, "algoritmo no permitido"),
+    (jwt.DecodeError, "token malformado"),
+)
+
+
+def _jwt_rejection(exc: jwt.InvalidTokenError) -> str:
+    if isinstance(exc, jwt.MissingRequiredClaimError):
+        return f"falta el claim {exc.claim}"
+    return next((reason for kind, reason in JWT_REJECTIONS if isinstance(exc, kind)), "inválido")
 
 
 def correlation_id(value: str | None) -> str:
@@ -152,6 +185,16 @@ class AnalyticsApi:
         try:
             status, body = self._route(method, target, headers)
         except ApiError as exc:
+            if exc.rejection:
+                # Motivo y ruta para detectar tokens ajenos o filtrados; nunca el token.
+                logger.warning(
+                    "acceso rechazado: motivo=%s ruta=%s estado=%d correlation_id=%s",
+                    exc.rejection,
+                    urlsplit(target).path,
+                    exc.status,
+                    request_id,
+                    extra={"correlation_id": request_id},
+                )
             body = {"error": exc.message}
             if include_in_body:
                 body["correlation_id"] = request_id
@@ -225,7 +268,10 @@ class AnalyticsApi:
         scheme, _, token = authorization.partition(" ")
         token = token.strip()
         if scheme.lower() != "bearer" or not token:
-            raise ApiError(401, "falta el token de analítica")
+            raise AuthRejected(401, "falta el token de analítica", "sin token")
+        # PyJWT comprueba `exp` antes que `iss`/`aud`: un ticket ajeno y caducado respondería
+        # "token expirado" y revelaría que la firma es válida (ADR 0030, AC1). Por eso `exp` se
+        # exige pero se valida a mano, después de la audiencia y el emisor.
         try:
             claims = jwt.decode(
                 token,
@@ -233,27 +279,35 @@ class AnalyticsApi:
                 algorithms=["HS256"],
                 issuer=self.issuer,
                 audience=self._accepted_audiences,
-                options={"require": ["exp", "iss", "aud", "jti"]},
+                options={"require": ["exp", "iss", "aud", "jti"], "verify_exp": False},
             )
-        except jwt.ExpiredSignatureError as exc:
-            raise ApiError(401, "token expirado") from exc
         except jwt.InvalidTokenError as exc:
-            raise ApiError(401, "token inválido") from exc
+            raise AuthRejected(401, "token inválido", _jwt_rejection(exc)) from exc
+        # Una lista con varias audiencias es un ticket que sirve a varios servicios: el ADR 0030
+        # la descartó (no es mínimo privilegio), aunque incluya la de analytics.
+        audience = claims["aud"]
+        if isinstance(audience, list) and len(audience) != 1:
+            raise AuthRejected(401, "token inválido", "varias audiencias")
+        exp = claims["exp"]
+        if isinstance(exp, bool) or not isinstance(exp, int | float):
+            raise AuthRejected(401, "token inválido", "exp no numérico")
+        if exp <= time.time():
+            raise AuthRejected(401, "token expirado", "token expirado")
 
         jti = claims["jti"]
         if not isinstance(jti, str) or not jti:
-            raise ApiError(401, "token inválido")
+            raise AuthRejected(401, "token inválido", "jti vacío o no textual")
         try:
             revoked = self.redis.exists(REVOKED_KEY.format(jti=jti))
         except Exception as exc:
             logger.warning("no se pudo consultar la revocación: %s", exc)
             raise ApiError(503, "no se pudo verificar la revocación del token") from exc
         if revoked:
-            raise ApiError(401, "token revocado")
+            raise AuthRejected(401, "token revocado", "token revocado")
         if claims.get("role") != "host":
-            raise ApiError(403, "solo el host puede ver la analítica de la sala")
+            raise AuthRejected(403, "solo el host puede ver la analítica de la sala", "rol no host")
         if claims.get("room_id") != room_id:
-            raise ApiError(403, "el token no corresponde a esta sala")
+            raise AuthRejected(403, "el token no corresponde a esta sala", "sala distinta")
 
     def _authorize_admin(self, authorization: str) -> None:
         scheme, _, password = authorization.partition(" ")
@@ -261,7 +315,7 @@ class AnalyticsApi:
         if scheme.lower() != "bearer" or not hmac.compare_digest(
             password.strip().encode(), expected
         ):
-            raise ApiError(401, "contraseña incorrecta")
+            raise AuthRejected(401, "contraseña incorrecta", "contraseña del panel incorrecta")
 
     # --- vistas -------------------------------------------------------------------------------
 

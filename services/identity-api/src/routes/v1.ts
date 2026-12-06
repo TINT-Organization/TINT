@@ -15,15 +15,12 @@ import { listByHost, findById, softRemoveById, updateTitle, setMedia } from '../
 import { create as createInvitation, findByCode, setRevoked, listByRoom, listLatestActiveByRooms } from '../modules/invitations/invitations.repo.js';
 import {
   issueGuestToken,
-  generateHostTicket,
   issueHostServiceTicket,
   issueGuestServiceTicket,
 } from '../modules/auth/auth.service.js';
 import {
   GUEST_TICKET_SERVICES,
   isTicketService,
-  legacyAudienceOr,
-  serviceAudience,
   type TicketService,
 } from '../modules/auth/audiences.js';
 import { publishAnalyticsEvent } from '../modules/analytics/analytics.events.js';
@@ -318,37 +315,6 @@ function hostNick(user: { displayName?: string | null; email?: string | null }) 
   return localPart || 'Host';
 }
 
-// También con la sala `disabled` (no `deleted`): social-core exige un HS256 de host para leer el
-// historial de chat de una sala terminada (HU-LIVE-09 AC3). No reabre nada en vivo: sync, social,
-// voice y stream cierran con 4010 por room:{id}:closed en cada handshake (ADR 0019).
-router.post('/rooms/:id/sync-ticket', requireAuthHost, requireRoomOwner, requireReadableRoom, async (req, res) => {
-  const rawId = req.params.id;
-  const roomId = Array.isArray(rawId) ? rawId[0] : rawId;
-  const user = req.user!;
-  // Transición de ADR 0030: audiencia legada mientras la web vieja use este ticket en todos los servicios.
-  const { token, expiresAt } = generateHostTicket({
-    userId: user.id,
-    roomId,
-    nick: hostNick(user),
-    audience: legacyAudienceOr(serviceAudience('sync')),
-  });
-  res.json({ token, expiresAt: expiresAt.toISOString() });
-});
-
-// Ticket de host para la API de lectura de analytics. Sin requireActiveRoom: los
-// KPIs de una sala cerrada (borrado lógico) se siguen consultando. requireRoomOwner
-// no filtra por estado, así que solo el dueño lo obtiene, esté la sala activa o no.
-router.post('/rooms/:id/analytics-ticket', requireAuthHost, requireRoomOwner, async (req, res) => {
-  const user = req.user!;
-  const { token, expiresAt } = generateHostTicket({
-    userId: user.id,
-    roomId: paramId(req.params.id),
-    nick: hostNick(user),
-    audience: legacyAudienceOr(serviceAudience('analytics')),
-  });
-  res.json({ token, expiresAt: expiresAt.toISOString() });
-});
-
 /** Ejecuta middlewares en orden; el siguiente solo corre si el anterior llamó a `next()`. */
 function chain(...handlers: RequestHandler[]): RequestHandler {
   return (req, res, next) => {
@@ -374,13 +340,16 @@ const requireTicketService: RequestHandler = (req, res, next) => {
   next();
 };
 
-// Host con la sala `disabled`: solo lo que se lee de una sala terminada (historial del chat en
-// social-core y KPIs). Lo en vivo (sync, voz, transmisión) → 410 Disabled (ADR 0019).
+// Host con la sala `disabled` (no `deleted`): solo lo que se lee de una sala terminada. social-core
+// exige un ticket de host para leer el historial del chat (HU-LIVE-09 AC3) y analytics sirve los KPIs.
+// Lo en vivo (sync, voz, transmisión) → 410 Disabled; aun con ticket, sync, social, voice y stream
+// cierran con 4010 por room:{id}:closed en cada handshake (ADR 0019).
 const HOST_READABLE_WHEN_DISABLED: ReadonlySet<TicketService> = new Set(['social', 'analytics']);
 
 const requireHostTicketRoom: RequestHandler = (req, res, next) => {
   const service = ticketServiceParam(req);
-  // analytics conserva la regla de analytics-ticket: los KPIs se ven también con la sala borrada.
+  // Los KPIs se siguen consultando con la sala cerrada (borrado lógico): requireRoomOwner no filtra
+  // por estado, así que solo el dueño obtiene el ticket, esté la sala activa o no.
   if (service === 'analytics') return next();
   return requireReadableRoom(req, res, () => {
     if (req.room?.status === 'disabled' && !HOST_READABLE_WHEN_DISABLED.has(service)) {

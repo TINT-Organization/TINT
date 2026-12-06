@@ -6,7 +6,8 @@
 // en `--summary-export`; `bench/summarize.py` las convierte en la tabla, la curva y el knee.
 //
 // TARGET (-e TARGET=...):
-//   sync-ticket  POST /rooms/:id/sync-ticket (host). Puerta de sync, social, voz y transmisión. Doble autenticación
+//   sync-ticket  POST /rooms/:id/tickets/sync (host; ADR 0030 retiró /sync-ticket, el nombre del target se conserva
+//                para comparar con las corridas anteriores). Ticket de un solo servicio. Doble autenticación
 //                del host (gateway + ruta): 2 upserts sobre la misma fila de `users` por petición. Con HOSTS=1 todos
 //                los VUs compiten por esa fila.
 //   playback     GET /rooms/:id/playback (invitado). Lo sondea cada espectador; camino HS256 del forward_auth.
@@ -85,7 +86,7 @@ function get(path, params, tags) {
 const TARGETS = {
   'sync-ticket': (s, tags) => {
     const roomId = s.roomIds[exec.vu.idInTest % s.roomIds.length];
-    return [http.post(`${BASE_URL}/api/v1/rooms/${roomId}/sync-ticket`, null, { ...authHeaders(s.token), tags })];
+    return [http.post(`${BASE_URL}/api/v1/rooms/${roomId}/tickets/sync`, null, { ...authHeaders(s.token), tags })];
   },
   playback: (s, tags) => [get(`/api/v1/rooms/${s.guestRoomId}/playback`, authHeaders(s.guestToken), tags)],
   gateway: (s, tags) => [

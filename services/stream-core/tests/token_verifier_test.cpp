@@ -37,10 +37,23 @@ TEST_F(TokenVerifierTest, AcceptsHostAndCohostTickets) {
   EXPECT_TRUE(cohost->is_host());
 }
 
-TEST_F(TokenVerifierTest, AcceptsAudienceAsArray) {
+TEST_F(TokenVerifierTest, AcceptsAudienceAsSingleElementArray) {
   auto claims = guest_claims();
-  claims["aud"] = {"other", kAudience};
+  claims["aud"] = nlohmann::json::array({kAudience});
   EXPECT_TRUE(verifier.verify(sign_jwt(claims), kNow).has_value());
+}
+
+// ADR 0030 descartó los tickets con varias audiencias: un ticket robado abriría varios servicios.
+TEST_F(TokenVerifierTest, RejectsAudienceListsWithMoreThanOneElement) {
+  for (const nlohmann::json& aud :
+       {nlohmann::json::array({"other", kAudience}), nlohmann::json::array({kAudience, kAudience}),
+        nlohmann::json::array({kAudience, "tint:sync"}), nlohmann::json::array()}) {
+    auto claims = guest_claims();
+    claims["aud"] = aud;
+    auto result = verifier.verify(sign_jwt(claims), kNow);
+    ASSERT_FALSE(result.has_value()) << aud;
+    EXPECT_EQ(result.error(), TokenError::WrongAudience) << aud;
+  }
 }
 
 // ADR 0030 (AC1): un ticket emitido para otro servicio no abre stream-core.
@@ -71,8 +84,12 @@ TEST_F(TokenVerifierTest, AcceptsLegacyAudienceOnlyWhenConfigured) {
   EXPECT_TRUE(transition.verify(sign_jwt(guest_claims()), kNow).has_value()) << "la propia sigue valiendo";
 
   auto in_array = guest_claims();
-  in_array["aud"] = {"tint:sync", kLegacyAudience};
+  in_array["aud"] = nlohmann::json::array({kLegacyAudience});
   EXPECT_TRUE(transition.verify(sign_jwt(in_array), kNow).has_value());
+
+  auto in_list = guest_claims();
+  in_list["aud"] = {"tint:sync", kLegacyAudience};
+  EXPECT_EQ(transition.verify(sign_jwt(in_list), kNow).error(), TokenError::WrongAudience);
 
   auto other = guest_claims();
   other["aud"] = "tint:sync";

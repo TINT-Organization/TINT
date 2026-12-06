@@ -121,7 +121,7 @@ CORS: `OPTIONS` responde `204` con `Access-Control-Allow-Methods: PUT, DELETE` y
 ## Estructura
 | Ruta | Rol |
 | :--- | :--- |
-| `src/auth/` | `base64url`, `TokenVerifier` (HS256, `iss`, `aud` propia o legada, `exp`, rol). |
+| `src/auth/` | `base64url`, `TokenVerifier` (HS256, `iss`, `aud` propia o legada —string o lista de un elemento—, `exp`, rol). |
 | `src/domain/voice_room` | Membresía y cupo de una sala, sin red. |
 | `src/protocol/messages` | Parseo defensivo de mensajes del cliente y construcción de los del servidor. |
 | `src/moderation/mute_store` | Interfaz `MuteStore` y `can_moderate` (host/cohost). |
@@ -132,7 +132,7 @@ CORS: `OPTIONS` responde `204` con `Access-Control-Allow-Methods: PUT, DELETE` y
 | `src/net/mute_api` | Decisión pura del REST de silencios y del escenario (404/405/401/403/503 o `MuteCommand`/`StageCommand`). |
 | `src/net/server` | Boost.Beast: `/healthz`, REST de silencios y del escenario con CORS, upgrade, sesiones WebSocket con cola de escritura y keep-alive. Lo que toca Redis corre en un `thread_pool` aparte. |
 | `src/redis/` | `parse_redis_url`, `open_context`, `BlockingClient` (conexión síncrona compartida con un reintento), `RedisRevocationChecker`, `RedisMuteStore`, `RedisRoomStateStore`, `parse_sync_message` y `SyncListener` (`REVOKED` y `ROOM_CLOSED`, reconexión con espera exponencial). |
-| `src/config` | Variables de entorno validadas. |
+| `src/config` | Variables de entorno validadas (falla al arrancar con un `JWT_SECRET` débil o de ejemplo). |
 | `src/main.cpp` | Ensamblado y señales (fuera de la cobertura). |
 
 ## Reglas de Dominio
@@ -175,15 +175,15 @@ Sanitizers: `-DVOICE_SANITIZE=address` o `-DVOICE_SANITIZE=thread`. Cobertura: `
 | :--- | :--- | :--- |
 | `VOICE_CORE_ADDR` | `0.0.0.0:8085` | `host:puerto` o `:puerto`. |
 | `REDIS_URL` | — (obligatoria) | `redis://[:pass@]host[:port][/db]`. |
-| `JWT_SECRET` | — (obligatoria) | El mismo de identity-api. |
+| `JWT_SECRET` | — (obligatoria) | El mismo de identity-api. Se recorta y voice-core **no arranca** (sale con `2` y registra el motivo, nunca el valor) si queda vacío, tiene menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas). |
 | `JWT_ISSUER` | `tint-identity` | Igual a identity-api. |
-| `JWT_AUDIENCE` | `tint:voice` | Audiencia propia de voice-core (ADR 0030): `aud` (string o lista) debe contenerla. Compose le da `tint:voice`. |
-| `JWT_LEGACY_AUDIENCE` | vacío | Transición del ADR 0030: si tiene valor (p. ej. `tint:room`), también se acepta esa audiencia. Vacía = desactivada (falla cerrado). |
+| `JWT_AUDIENCE` | `tint:voice` | Audiencia propia de voice-core (ADR 0030): `aud` debe ser ese string o una lista con **un solo** elemento igual (una lista con varias audiencias se rechaza). Compose le da `tint:voice`. Definida pero en blanco: no arranca. |
+| `JWT_LEGACY_AUDIENCE` | vacío | Transición del ADR 0030: si tiene valor (p. ej. `tint:room`, se recorta), también se acepta esa audiencia. Vacía o en blanco = desactivada (falla cerrado). |
 | `ALLOWED_ORIGINS` | `localhost:5173,127.0.0.1:5173` | `host[:puerto]` (en compose viene de `VOICE_ALLOWED_ORIGINS`). |
 | `VOICE_MAX_MEMBERS` | `8` | Cupo de la voz por sala (2–16). |
 | `STUN_URLS` | vacío | Se envían en `ice_servers`. |
 | `TURN_URLS` / `TURN_SECRET` / `TURN_TTL_SECONDS` | vacío / vacío / `3600` | TURN con credencial efímera por usuario: `username = <ahora+TTL>:<sub>`, `credential = base64(HMAC-SHA1(TURN_SECRET, username))` (REST API de TURN). `TURN_SECRET` debe ser el `static-auth-secret` de coturn. |
-| `LOG_LEVEL` | `info` | Nivel mínimo de log (`debug`, `info`, `warn`, `error`). Logs JSON a stdout (ADR 0021). |
+| `LOG_LEVEL` | `info` | Nivel mínimo de log (`debug`, `info`, `warn`, `error`). Logs JSON a stdout (ADR 0021). Cada token rechazado (handshake y REST de moderación) deja un `warn` `"token rechazado"` con `reason`, `route`, `room_id` (y `method` en REST); nunca el token. |
 
 ## Limitaciones conocidas
 - **Una réplica:** la membresía vive en memoria. Varias réplicas necesitarían un registro compartido en Redis (ZSET + Pub/Sub `room:{id}:voice`). Con mesh de ≤ 8 personas la carga por sala es baja.

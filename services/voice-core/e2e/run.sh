@@ -8,11 +8,15 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
 
-# JWT_SECRET: del entorno, del .env de la raíz o el de compose por defecto.
+# JWT_SECRET: del entorno o del .env de la raíz. Sin valor por defecto: voice-core no arranca con
+# un secreto de ejemplo ni de menos de 32 bytes.
 if [[ -z "${JWT_SECRET:-}" && -f "$root/.env" ]]; then
   JWT_SECRET="$(grep -E '^JWT_SECRET=' "$root/.env" | cut -d= -f2- | tr -d '"')"
 fi
-JWT_SECRET="${JWT_SECRET:-dev-secret-change-in-prod}"
+if [[ -z "${JWT_SECRET:-}" ]]; then
+  echo "JWT_SECRET no está en el entorno ni en el .env de la raíz" >&2
+  exit 1
+fi
 # Audiencia (ADR 0030): del entorno o del .env (la que compose le da a voice-core); vacía, el E2E
 # usa la propia del servicio (tint:voice).
 if [[ -z "${JWT_AUDIENCE:-}" && -f "$root/.env" ]]; then

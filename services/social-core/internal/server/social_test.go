@@ -18,6 +18,9 @@ import (
 	"github.com/HanamDavid/tint-monorepo/services/social-core/internal/socialevent"
 )
 
+// testSecret tiene 32 bytes y ningún marcador de secreto de ejemplo.
+const testSecret = "testsecrettestsecrettestsecretts"
+
 func guestToken(t *testing.T, secret, sub, room string, exp time.Time) string {
 	t.Helper()
 	return guestTokenAs(t, secret, sub, "Invitado", room, exp)
@@ -37,12 +40,11 @@ func signGuestToken(t *testing.T, secret string, claims map[string]any) string {
 func testDeps(secret string) *Deps {
 	var n atomic.Int64
 	return &Deps{
-		Hub:               chat.NewHub(),
-		History:           chat.NewMemoryStore(50),
-		JWTSecret:         secret,
-		FirebaseProjectID: "tint-login",
-		Now:               func() time.Time { return time.Now().UTC() },
-		NewID:             func() string { return "srv-conn-" + itoa(n.Add(1)) },
+		Hub:       chat.NewHub(),
+		History:   chat.NewMemoryStore(50),
+		JWTSecret: secret,
+		Now:       func() time.Time { return time.Now().UTC() },
+		NewID:     func() string { return "srv-conn-" + itoa(n.Add(1)) },
 	}
 }
 
@@ -91,7 +93,7 @@ func readJSON(t *testing.T, c *websocket.Conn) map[string]any {
 }
 
 func TestSocialRequiresAuthAndRoom(t *testing.T) {
-	srv := httptest.NewServer(NewRouterWithDeps(testDeps("s")))
+	srv := httptest.NewServer(NewRouterWithDeps(testDeps(testSecret)))
 	defer srv.Close()
 	base := strings.TrimPrefix(srv.URL, "http://")
 
@@ -114,10 +116,10 @@ func TestSocialRequiresAuthAndRoom(t *testing.T) {
 }
 
 func TestSocialGuestWrongRoomForbidden(t *testing.T) {
-	srv := httptest.NewServer(NewRouterWithDeps(testDeps("s3cr3t")))
+	srv := httptest.NewServer(NewRouterWithDeps(testDeps(testSecret)))
 	defer srv.Close()
 	base := strings.TrimPrefix(srv.URL, "http://")
-	token := guestToken(t, "s3cr3t", "guest:1", "otra", time.Now().Add(time.Hour))
+	token := guestToken(t, testSecret, "guest:1", "otra", time.Now().Add(time.Hour))
 	_, resp, err := websocket.Dial(context.Background(), "ws://"+base+"/ws/social?room_id=r1", &websocket.DialOptions{
 		HTTPHeader: map[string][]string{"Authorization": {"Bearer " + token}},
 	})
@@ -131,7 +133,7 @@ func TestSocialGuestWrongRoomForbidden(t *testing.T) {
 }
 
 func TestSocialChatBroadcastAndHistory(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	srv := httptest.NewServer(NewRouterWithDeps(deps))
 	defer srv.Close()
@@ -195,7 +197,7 @@ func TestSocialChatBroadcastAndHistory(t *testing.T) {
 }
 
 func TestSocialRejectsTooLong(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	srv := httptest.NewServer(NewRouterWithDeps(testDeps(secret)))
 	defer srv.Close()
 	wsBase := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws/social?room_id=r1"

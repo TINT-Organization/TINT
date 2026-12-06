@@ -108,10 +108,21 @@ struct DecisionContext {
 
 inline constexpr std::size_t kMaxSdpBytes = 64 * 1024;
 
+// Por qué se rechazó la autorización (Escenario 4): el motivo exacto del verificador, la plantilla
+// de la ruta y la sala. Solo para el log del handler; nunca va en la respuesta ni lleva el token.
+struct AuthRejection {
+  std::string reason;
+  std::string route;
+  std::string room_id;
+};
+
 // Decide qué hacer con una petición (HU-LIVE-01, 04, 05, 06). Orden de comprobación:
 // ruta -> Origin -> token -> revocación -> sala del token -> rol -> estado de la sala
 // -> Content-Type -> SDP -> cupo.
-Decision decide(const Request& request, DecisionContext& ctx);
+// Si `rejection` no es nulo y el token se rechaza (401/403 de autorización), lo rellena; decide()
+// sigue sin efectos (no escribe logs).
+Decision decide(const Request& request, DecisionContext& ctx,
+                std::optional<AuthRejection>* rejection = nullptr);
 
 bool origin_allowed(const std::string& origin, const std::vector<std::string>& allowed);
 
