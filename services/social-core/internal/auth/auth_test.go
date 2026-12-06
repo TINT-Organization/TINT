@@ -5,9 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 )
+
+// testSecret tiene 32 bytes y ningún marcador de secreto de ejemplo.
+const testSecret = "testsecrettestsecrettestsecretts"
 
 func signGuest(payload map[string]any, secret string) string {
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
@@ -18,12 +23,12 @@ func signGuest(payload map[string]any, secret string) string {
 	return header + "." + body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-var guestCfg = GuestConfig{Secret: "secret", Issuer: "tint-identity", Audience: "tint:room"}
+var guestCfg = GuestConfig{Secret: testSecret, Issuer: "tint-identity", Audience: "tint:social"}
 
 func guestClaims(now time.Time, mutate func(map[string]any)) map[string]any {
 	c := map[string]any{
 		"sub": "guest:1", "room_id": "r1", "role": "participant", "nick": "Invitado",
-		"jti": "jti-1", "iss": "tint-identity", "aud": "tint:room",
+		"jti": "jti-1", "iss": "tint-identity", "aud": "tint:social",
 		"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
 	}
 	if mutate != nil {
@@ -34,7 +39,7 @@ func guestClaims(now time.Time, mutate func(map[string]any)) map[string]any {
 
 func TestVerifyGuestOKAndWrongRoom(t *testing.T) {
 	now := time.Now()
-	token := signGuest(guestClaims(now, nil), "secret")
+	token := signGuest(guestClaims(now, nil), testSecret)
 	got, err := VerifyGuest(token, guestCfg, "r1", now)
 	if err != nil {
 		t.Fatalf("VerifyGuest = %v", err)
@@ -50,7 +55,7 @@ func TestVerifyGuestOKAndWrongRoom(t *testing.T) {
 	if _, err := VerifyGuest(token, bad, "r1", now); err != ErrInvalidToken {
 		t.Fatalf("firma mala debe dar ErrInvalidToken, got %v", err)
 	}
-	expired := signGuest(guestClaims(now, func(c map[string]any) { c["exp"] = now.Add(-time.Hour).Unix() }), "secret")
+	expired := signGuest(guestClaims(now, func(c map[string]any) { c["exp"] = now.Add(-time.Hour).Unix() }), testSecret)
 	if _, err := VerifyGuest(expired, guestCfg, "r1", now); err != ErrExpired {
 		t.Fatalf("expirado debe dar ErrExpired, got %v", err)
 	}
@@ -59,7 +64,7 @@ func TestVerifyGuestOKAndWrongRoom(t *testing.T) {
 		t.Fatalf("expirado de otra sala debe dar ErrWrongRoom, got %v", err)
 	}
 	// aud como arreglo (RFC 7519) también vale si contiene la audiencia.
-	arr := signGuest(guestClaims(now, func(c map[string]any) { c["aud"] = []string{"otra", "tint:room"} }), "secret")
+	arr := signGuest(guestClaims(now, func(c map[string]any) { c["aud"] = []string{"otra", "tint:social"} }), testSecret)
 	if _, err := VerifyGuest(arr, guestCfg, "r1", now); err != nil {
 		t.Fatalf("aud arreglo = %v", err)
 	}
@@ -81,7 +86,7 @@ func TestVerifyGuestRequiresRegisteredClaims(t *testing.T) {
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := VerifyGuest(signGuest(guestClaims(now, mutate), "secret"), guestCfg, "r1", now); err == nil {
+			if _, err := VerifyGuest(signGuest(guestClaims(now, mutate), testSecret), guestCfg, "r1", now); err == nil {
 				t.Fatal("debe fallar")
 			}
 		})
@@ -90,9 +95,9 @@ func TestVerifyGuestRequiresRegisteredClaims(t *testing.T) {
 
 func TestGuestConfigDefaults(t *testing.T) {
 	now := time.Now()
-	token := signGuest(guestClaims(now, nil), "secret")
-	if _, err := VerifyGuest(token, GuestConfig{Secret: "secret"}, "r1", now); err != nil {
-		t.Fatalf("iss/aud por defecto (tint-identity, tint:room) = %v", err)
+	token := signGuest(guestClaims(now, nil), testSecret)
+	if _, err := VerifyGuest(token, GuestConfig{Secret: testSecret}, "r1", now); err != nil {
+		t.Fatalf("iss/aud por defecto (tint-identity, tint:social) = %v", err)
 	}
 }
 
@@ -125,8 +130,8 @@ func TestVerifyGuestAudiencePerService(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := GuestConfig{Secret: "secret", Issuer: "tint-identity", Audience: own, LegacyAudience: tt.legacy}
-			tok := signGuest(guestClaims(now, func(c map[string]any) { c["aud"] = tt.aud }), "secret")
+			cfg := GuestConfig{Secret: testSecret, Issuer: "tint-identity", Audience: own, LegacyAudience: tt.legacy}
+			tok := signGuest(guestClaims(now, func(c map[string]any) { c["aud"] = tt.aud }), testSecret)
 			_, err := VerifyGuest(tok, cfg, "r1", now)
 			if tt.ok && err != nil {
 				t.Fatalf("aud %v debe aceptarse: %v", tt.aud, err)
@@ -141,11 +146,11 @@ func TestVerifyGuestAudiencePerService(t *testing.T) {
 // Un ticket de otro servicio ya vencido es inválido (401), no expirado (4003).
 func TestVerifyGuestExpiredForeignAudience(t *testing.T) {
 	now := time.Now()
-	cfg := GuestConfig{Secret: "secret", Audience: "tint:social", LegacyAudience: "tint:room"}
+	cfg := GuestConfig{Secret: testSecret, Audience: "tint:social", LegacyAudience: "tint:social"}
 	tok := signGuest(guestClaims(now, func(c map[string]any) {
 		c["aud"] = "tint:voice"
 		c["exp"] = now.Add(-time.Minute).Unix()
-	}), "secret")
+	}), testSecret)
 	if _, err := VerifyGuest(tok, cfg, "r1", now); err != ErrInvalidToken {
 		t.Fatalf("err = %v, want ErrInvalidToken", err)
 	}
@@ -188,12 +193,51 @@ func TestVerifyGuestRequiresHS256Header(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			header := base64.RawURLEncoding.EncodeToString([]byte(h))
-			mac := hmac.New(sha256.New, []byte("secret"))
+			mac := hmac.New(sha256.New, []byte(testSecret))
 			_, _ = mac.Write([]byte(header + "." + body))
 			tok := header + "." + body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 			if _, err := VerifyGuest(tok, guestCfg, "r1", now); err != ErrInvalidToken {
 				t.Fatalf("err = %v, want ErrInvalidToken", err)
 			}
 		})
+	}
+}
+
+// CheckSecret: un secreto vacío, corto o de ejemplo permitiría falsificar
+// tickets. Se mide recortado y el error nunca lleva el valor.
+func TestCheckSecret(t *testing.T) {
+	tests := []struct {
+		name, secret string
+		want         error
+	}{
+		{"válido", testSecret, nil},
+		{"vacío", "", ErrMissingSecret},
+		{"espacios", " \t ", ErrMissingSecret},
+		{"31 bytes", strings.Repeat("a", 31), ErrWeakSecret},
+		{"31 bytes con espacios", "  " + strings.Repeat("a", 31) + "  ", ErrWeakSecret},
+		{"change-in-prod", "dev-secret-CHANGE-IN-PROD-xxxxxxxxxxxxxxxx", ErrWeakSecret},
+		{"change-me", "please-change-me-xxxxxxxxxxxxxxxxxxxxxx", ErrWeakSecret},
+		{"changeme", "ChangeMexxxxxxxxxxxxxxxxxxxxxxxxxxx", ErrWeakSecret},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := CheckSecret(tt.secret)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("CheckSecret = %v, want %v", err, tt.want)
+			}
+			if err != nil && strings.TrimSpace(tt.secret) != "" && strings.Contains(err.Error(), strings.TrimSpace(tt.secret)) {
+				t.Errorf("el error expone el secreto: %v", err)
+			}
+		})
+	}
+}
+
+// VerifyGuest falla cerrado con un secreto inseguro aunque la firma cuadre.
+func TestVerifyGuestRejectsWeakSecret(t *testing.T) {
+	now := time.Now()
+	weak := "dev-secret-change-in-prod"
+	tok := signGuest(guestClaims(now, nil), weak)
+	if _, err := VerifyGuest(tok, GuestConfig{Secret: weak, Audience: "tint:social"}, "r1", now); err != ErrInvalidToken {
+		t.Fatalf("err = %v, want ErrInvalidToken", err)
 	}
 }

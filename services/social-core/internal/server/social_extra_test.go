@@ -27,7 +27,7 @@ func sendRaw(t *testing.T, c *websocket.Conn, v any) {
 }
 
 func TestSocialInvalidJSONAndRoomMismatch(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	srv := httptest.NewServer(NewRouterWithDeps(testDeps(secret)))
 	defer srv.Close()
 	wsBase := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws/social?room_id=r1"
@@ -54,7 +54,7 @@ func TestSocialInvalidJSONAndRoomMismatch(t *testing.T) {
 }
 
 func TestSocialRateLimited(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.ChatLimit = reactions.NewLimiter()
 	srv := httptest.NewServer(NewRouterWithDeps(deps))
@@ -81,7 +81,7 @@ func TestSocialRateLimited(t *testing.T) {
 }
 
 func TestSocialCallsPublishTrackAndRemote(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	var published, tracked int
 	now := time.Now().UTC()

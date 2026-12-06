@@ -33,7 +33,7 @@ func TestDefaultDepsLegacyAudience(t *testing.T) {
 // AC1 y AC5 de ADR 0030 en el handshake de /ws/social: un ticket de otro
 // servicio se rechaza como un token inválido (401 sin upgrade).
 func TestSocialHandshakeAudiencePerService(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	serve := func(legacy string) string {
 		env := map[string]string{"JWT_SECRET": secret, "JWT_AUDIENCE": "tint:social", "JWT_LEGACY_AUDIENCE": legacy}
 		srv := httptest.NewServer(NewRouterWithDeps(DefaultDeps(func(k string) string { return env[k] })))
@@ -69,7 +69,7 @@ func TestSocialHandshakeAudiencePerService(t *testing.T) {
 // AC1 en REST: GET /api/v1/social/rooms/{id}/chat con el ticket de otro
 // servicio responde 401 UNAUTHORIZED, igual que un token inválido.
 func TestChatRESTAudiencePerService(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	env := map[string]string{
 		"REDIS_URL": "redis://" + mr.Addr(), "JWT_SECRET": secret,

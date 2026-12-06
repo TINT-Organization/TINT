@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -35,12 +36,45 @@ var (
 	ErrInvalidToken = errors.New("token inválido")
 	ErrExpired      = errors.New("token expirado")
 	ErrWrongRoom    = errors.New("token no pertenece a esta sala")
+	// ErrMissingSecret indica que JWT_SECRET está vacío (o solo tiene espacios).
+	ErrMissingSecret = errors.New("JWT_SECRET es obligatorio")
+	// ErrWeakSecret indica un JWT_SECRET demasiado corto o de ejemplo: con él
+	// cualquiera podría firmar tickets válidos. Nunca lleva el valor.
+	ErrWeakSecret = fmt.Errorf("JWT_SECRET inseguro: debe tener al menos %d bytes y no ser un valor de ejemplo", MinSecretBytes)
 )
+
+// MinSecretBytes es el tamaño mínimo de JWT_SECRET: 256 bits, la salida de
+// HMAC-SHA256.
+const MinSecretBytes = 32
+
+// exampleSecretMarkers delatan secretos de ejemplo copiados de .env.example.
+var exampleSecretMarkers = []string{"change-in-prod", "change-me", "changeme"}
+
+// CheckSecret rechaza un secreto vacío, de menos de MinSecretBytes o de
+// ejemplo (change-in-prod, change-me, changeme, sin distinguir mayúsculas).
+// Se mide recortado, pero el valor se usa tal cual para firmar, igual que en
+// identity-api.
+func CheckSecret(secret string) error {
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		return ErrMissingSecret
+	}
+	if len(secret) < MinSecretBytes {
+		return ErrWeakSecret
+	}
+	lower := strings.ToLower(secret)
+	for _, m := range exampleSecretMarkers {
+		if strings.Contains(lower, m) {
+			return ErrWeakSecret
+		}
+	}
+	return nil
+}
 
 // Valores por defecto del contrato JWT con identity-api (JWT_ISSUER/JWT_AUDIENCE).
 const (
 	DefaultIssuer   = "tint-identity"
-	DefaultAudience = "tint:room"
+	DefaultAudience = "tint:social" // audiencia propia (ADR 0030), nunca tint:room
 )
 
 // GuestConfig es el contrato compartido con identity-api para tokens HS256.
@@ -90,7 +124,8 @@ func hasAudience(raw json.RawMessage, accepted ...string) bool {
 func VerifyGuest(token string, cfg GuestConfig, wantRoom string, now time.Time) (Claims, error) {
 	secret := cfg.Secret
 	parts := strings.Split(token, ".")
-	if len(parts) != 3 || secret == "" {
+	// Falla cerrado: nunca se verifica con un secreto vacío o de ejemplo.
+	if len(parts) != 3 || CheckSecret(secret) != nil {
 		return Claims{}, ErrInvalidToken
 	}
 	if !isHS256Header(parts[0]) {

@@ -14,7 +14,7 @@ import (
 // ADR 0019: si no se puede comprobar room:{id}:closed, el handshake se
 // rechaza con 503 (falla cerrado), igual que la revocación.
 func TestSocialClosedCheckFailsClosed(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	env := map[string]string{"REDIS_URL": "redis://" + mr.Addr(), "JWT_SECRET": secret}
 	deps := DefaultDeps(func(k string) string { return env[k] })
@@ -29,7 +29,7 @@ func TestSocialClosedCheckFailsClosed(t *testing.T) {
 
 // Un origen no permitido se rechaza antes del cierre terminal (ADR 0014).
 func TestSocialTerminalCloseChecksOrigin(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	base, _ := closedReplica(t, mr, secret)
 	if err := mr.Set(roomClosedKey("r1"), "1"); err != nil {

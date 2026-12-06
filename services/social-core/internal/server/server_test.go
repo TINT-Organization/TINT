@@ -8,26 +8,61 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/HanamDavid/tint-monorepo/services/social-core/internal/auth"
 )
 
-// Con JWT_SECRET vacío se verificaba con clave vacía (cualquiera podía firmar
-// guest tokens). Como sync-core, el servicio se niega a arrancar.
-func TestRunRequiresJWTSecret(t *testing.T) {
-	env := func(k string) string {
-		if k == "SOCIAL_CORE_ADDR" {
-			return "127.0.0.1:0"
-		}
-		return ""
+// lookupEnv simula os.LookupEnv: una clave presente con valor vacío cuenta
+// como definida.
+func lookupEnv(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+}
+
+// Falla rápido: con un JWT_SECRET vacío, corto o de ejemplo cualquiera podría
+// firmar tickets, y una JWT_AUDIENCE definida pero vacía es un error de
+// despliegue. El servicio se niega a arrancar y el error nunca lleva el valor.
+func TestRunFailsFastOnInsecureConfig(t *testing.T) {
+	tests := []struct {
+		name string
+		env  map[string]string
+		want error
+	}{
+		{"sin JWT_SECRET", map[string]string{}, ErrMissingSecret},
+		{"JWT_SECRET vacío", map[string]string{"JWT_SECRET": ""}, ErrMissingSecret},
+		{"JWT_SECRET solo espacios", map[string]string{"JWT_SECRET": "  \t "}, ErrMissingSecret},
+		{"JWT_SECRET de 31 bytes", map[string]string{"JWT_SECRET": strings.Repeat("a", 31)}, auth.ErrWeakSecret},
+		{"31 bytes con espacios alrededor", map[string]string{"JWT_SECRET": "  " + strings.Repeat("a", 31) + "  "}, auth.ErrWeakSecret},
+		{"change-in-prod", map[string]string{"JWT_SECRET": "dev-secret-CHANGE-IN-PROD-xxxxxxxxxxxxxxxx"}, auth.ErrWeakSecret},
+		{"change-me", map[string]string{"JWT_SECRET": "please-change-me-xxxxxxxxxxxxxxxxxxxxxx"}, auth.ErrWeakSecret},
+		{"changeme", map[string]string{"JWT_SECRET": "ChangeMexxxxxxxxxxxxxxxxxxxxxxxxxxx"}, auth.ErrWeakSecret},
+		{"JWT_AUDIENCE vacía", map[string]string{"JWT_SECRET": testSecret, "JWT_AUDIENCE": ""}, ErrEmptyAudience},
+		{"JWT_AUDIENCE solo espacios", map[string]string{"JWT_SECRET": testSecret, "JWT_AUDIENCE": "  "}, ErrEmptyAudience},
 	}
-	done := make(chan error, 1)
-	go func() { done <- Run(env) }()
-	select {
-	case err := <-done:
-		if !errors.Is(err, ErrMissingSecret) {
-			t.Fatalf("Run() = %v, want ErrMissingSecret", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Run() arrancó sin JWT_SECRET")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.env["SOCIAL_CORE_ADDR"] = "127.0.0.1:0"
+			done := make(chan error, 1)
+			go func() { done <- Run(lookupEnv(tt.env)) }()
+			select {
+			case err := <-done:
+				if !errors.Is(err, tt.want) {
+					t.Fatalf("Run() = %v, want %v", err, tt.want)
+				}
+				if sec := strings.TrimSpace(tt.env["JWT_SECRET"]); sec != "" && strings.Contains(err.Error(), sec) {
+					t.Errorf("el error expone el secreto: %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("Run() arrancó con una configuración insegura")
+			}
+		})
+	}
+}
+
+// Sin JWT_AUDIENCE, la audiencia es la propia de social-core (ADR 0030),
+// nunca tint:room.
+func TestDefaultAudienceIsOwn(t *testing.T) {
+	if d := DefaultDeps(func(string) string { return "" }); d.JWTAudience != "tint:social" {
+		t.Fatalf("JWTAudience = %q, want tint:social", d.JWTAudience)
 	}
 }
 
@@ -60,7 +95,7 @@ func TestCorrelationIDIsReturnedOnHTTPError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/ws/social", nil)
 	req.Header.Set("X-Correlation-ID", "trace-123")
 	rec := httptest.NewRecorder()
-	NewRouterWithDeps(testDeps("secret")).ServeHTTP(rec, req)
+	NewRouterWithDeps(testDeps(testSecret)).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rec.Code)
@@ -78,7 +113,7 @@ func TestCorrelationIDIsReturnedOnHTTPError(t *testing.T) {
 }
 
 func TestInternalEventStartAndStop(t *testing.T) {
-	router := NewRouterWithDeps(testDeps("secret"))
+	router := NewRouterWithDeps(testDeps(testSecret))
 
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(
@@ -115,7 +150,7 @@ func TestAddr(t *testing.T) {
 }
 
 func TestRunFailsOnInvalidAddr(t *testing.T) {
-	invalid := func(string) string { return "invalid-addr" }
+	invalid := lookupEnv(map[string]string{"JWT_SECRET": testSecret, "SOCIAL_CORE_ADDR": "invalid-addr"})
 	if err := Run(invalid); err == nil {
 		t.Fatal("Run() with invalid addr should fail")
 	}

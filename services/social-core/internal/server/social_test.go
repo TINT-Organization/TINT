@@ -93,7 +93,7 @@ func readJSON(t *testing.T, c *websocket.Conn) map[string]any {
 }
 
 func TestSocialRequiresAuthAndRoom(t *testing.T) {
-	srv := httptest.NewServer(NewRouterWithDeps(testDeps("s")))
+	srv := httptest.NewServer(NewRouterWithDeps(testDeps(testSecret)))
 	defer srv.Close()
 	base := strings.TrimPrefix(srv.URL, "http://")
 
@@ -116,10 +116,10 @@ func TestSocialRequiresAuthAndRoom(t *testing.T) {
 }
 
 func TestSocialGuestWrongRoomForbidden(t *testing.T) {
-	srv := httptest.NewServer(NewRouterWithDeps(testDeps("s3cr3t")))
+	srv := httptest.NewServer(NewRouterWithDeps(testDeps(testSecret)))
 	defer srv.Close()
 	base := strings.TrimPrefix(srv.URL, "http://")
-	token := guestToken(t, "s3cr3t", "guest:1", "otra", time.Now().Add(time.Hour))
+	token := guestToken(t, testSecret, "guest:1", "otra", time.Now().Add(time.Hour))
 	_, resp, err := websocket.Dial(context.Background(), "ws://"+base+"/ws/social?room_id=r1", &websocket.DialOptions{
 		HTTPHeader: map[string][]string{"Authorization": {"Bearer " + token}},
 	})
@@ -133,7 +133,7 @@ func TestSocialGuestWrongRoomForbidden(t *testing.T) {
 }
 
 func TestSocialChatBroadcastAndHistory(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	srv := httptest.NewServer(NewRouterWithDeps(deps))
 	defer srv.Close()
@@ -197,7 +197,7 @@ func TestSocialChatBroadcastAndHistory(t *testing.T) {
 }
 
 func TestSocialRejectsTooLong(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	srv := httptest.NewServer(NewRouterWithDeps(testDeps(secret)))
 	defer srv.Close()
 	wsBase := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws/social?room_id=r1"

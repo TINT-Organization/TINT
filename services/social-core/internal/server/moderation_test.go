@@ -30,7 +30,7 @@ func mutedIDs(m map[string]any) []string {
 }
 
 func TestChatSettingsOnJoinAndForbiddenForGuests(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	url, _ := redisReplica(t, mr, secret, clock, timers)
@@ -52,7 +52,7 @@ func TestChatSettingsOnJoinAndForbiddenForGuests(t *testing.T) {
 }
 
 func TestSlowModeAppliesToGuestsNotModerators(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	urlA, _ := redisReplica(t, mr, secret, clock, timers)
@@ -104,7 +104,7 @@ func TestSlowModeAppliesToGuestsNotModerators(t *testing.T) {
 }
 
 func TestMuteBlocksChatOnly(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	url, _ := redisReplica(t, mr, secret, clock, timers)
@@ -152,7 +152,7 @@ func TestMuteBlocksChatOnly(t *testing.T) {
 }
 
 func TestModerationUnavailableWithoutRedis(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	url := laserURL(t, testDeps(secret))
 	h, colH := joinCol(t, url, roleTicket(t, secret, "host-1", "Ana", "host", "r1"))
 	defer h.Close(websocket.StatusNormalClosure, "")
@@ -172,7 +172,7 @@ func TestModerationUnavailableWithoutRedis(t *testing.T) {
 // Con Redis caído no se puede comprobar el silencio: el chat de los
 // participantes falla cerrado (UNAVAILABLE) en vez de dejar pasar.
 func TestChatFailsClosedWhenModerationDown(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	url, _ := redisReplica(t, mr, secret, clock, timers)

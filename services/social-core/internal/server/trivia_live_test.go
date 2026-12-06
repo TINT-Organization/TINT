@@ -13,7 +13,7 @@ import (
 
 // trivia_launch_now: errores y trivia_schedule_state actualizado al host.
 func TestTriviaLaunchNowErrorsAndState(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	url, _ := redisReplica(t, mr, secret, clock, timers)
@@ -55,7 +55,7 @@ func TestTriviaLaunchNowErrorsAndState(t *testing.T) {
 
 // Sin Redis (modo memoria) las trivias responden UNAVAILABLE.
 func TestTriviaLaunchNowUnavailable(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	srv := httptest.NewServer(NewRouterWithDeps(testDeps(secret)))
 	defer srv.Close()
 	url := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws/social?room_id=r1"
@@ -72,7 +72,7 @@ func TestTriviaLaunchNowUnavailable(t *testing.T) {
 // del invitado.
 func liveRoom(t *testing.T, mr *miniredis.Miniredis, atMS int64) (*testClock, *fakeTimers, *collector) {
 	t.Helper()
-	const secret = "s3cr3t"
+	const secret = testSecret
 	clock, timers := newTestClock(), &fakeTimers{}
 	url, _ := redisReplica(t, mr, secret, clock, timers)
 	h, colH := joinCol(t, url, roleTicket(t, secret, "host-1", "Ana", "host", "r1"))

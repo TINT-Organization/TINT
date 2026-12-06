@@ -16,7 +16,7 @@ import (
 // actual): debe dispararse cuando la reproducción llegue a esa marca. E2E del sistema completo
 // (2026-11-02): la pregunta quedaba "Pendiente" para siempre.
 func TestTriviaScheduledWhilePlayingFires(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	var processed atomic.Int64
@@ -51,7 +51,7 @@ func TestTriviaScheduledWhilePlayingFires(t *testing.T) {
 // (E2E del sistema completo, 2026-11-02): ahora se lanza en el acto si la marca pasó hace
 // TriviaLateLaunchMS o menos.
 func TestTriviaScheduledJustBehindPlaybackLaunchesNow(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	var processed atomic.Int64
@@ -78,7 +78,7 @@ func TestTriviaScheduledJustBehindPlaybackLaunchesNow(t *testing.T) {
 }
 
 func TestTriviaScheduledFarBehindPlaybackStaysPending(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	var processed atomic.Int64

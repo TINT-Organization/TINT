@@ -87,7 +87,7 @@ func answer(t *testing.T, c *websocket.Conn, id, tid string, option int) {
 }
 
 func TestTriviaScheduleListDelete(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	url, _ := redisReplica(t, mr, secret, clock, timers)
@@ -184,7 +184,7 @@ func TestTriviaScheduleListDelete(t *testing.T) {
 }
 
 func TestTriviaFiresAtPositionScoresAndCloses(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	var processed atomic.Int64
@@ -341,7 +341,7 @@ func TestTriviaFiresAtPositionScoresAndCloses(t *testing.T) {
 // Un SEEK que salta la marca no la dispara (queda pendiente); volver antes
 // de la marca la rearma y una pausa la desarma.
 func TestTriviaSeekSkipsAndPauseDisarms(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	var processed atomic.Int64
@@ -389,7 +389,7 @@ func TestTriviaSeekSkipsAndPauseDisarms(t *testing.T) {
 }
 
 func TestTriviaAcrossReplicasOnce(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock := newTestClock()
 	timersA, timersB := &fakeTimers{}, &fakeTimers{}
@@ -440,7 +440,7 @@ func TestTriviaAcrossReplicasOnce(t *testing.T) {
 // Si nadie cerró una pregunta vencida (réplicas reiniciadas), se cierra
 // cuando alguien entra.
 func TestTriviaExpiredClosesOnJoin(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	url, deps := redisReplica(t, mr, secret, clock, timers)
@@ -461,7 +461,7 @@ func TestTriviaExpiredClosesOnJoin(t *testing.T) {
 }
 
 func TestTriviaUnavailableWithoutRedis(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	url := laserURL(t, testDeps(secret))
 	h, colH := joinCol(t, url, roleTicket(t, secret, "host-1", "Ana", "host", "r1"))
 	defer h.Close(websocket.StatusNormalClosure, "")

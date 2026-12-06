@@ -13,7 +13,7 @@ import (
 // Un chat_send con spoiler llega marcado a la sala y queda así en el
 // historial; sin el campo, el mensaje sale sin "spoiler" (retrocompatible).
 func TestChatSpoilerBroadcastAndHistory(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	url, _ := redisReplica(t, mr, secret, clock, timers)
