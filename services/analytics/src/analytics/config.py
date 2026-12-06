@@ -16,6 +16,24 @@ class ConfigError(Exception):
     """Faltan variables obligatorias o tienen un valor inválido."""
 
 
+# HS256 con una clave de menos de 32 bytes (RFC 7518 §3.2) o con el marcador de ejemplo de
+# `.env.example` permite falsificar tickets de cualquier sala.
+MIN_JWT_SECRET_BYTES = 32
+EXAMPLE_SECRET_MARKERS = ("change-in-prod", "change-me", "changeme")
+
+
+def check_jwt_secret(secret: str) -> None:
+    """Falla rápido con un `JWT_SECRET` vacío, corto o de ejemplo. El mensaje nunca lo incluye."""
+    value = secret.strip()
+    if not value:
+        raise ConfigError("JWT_SECRET está vacío")
+    if len(value.encode()) < MIN_JWT_SECRET_BYTES:
+        raise ConfigError(f"JWT_SECRET es demasiado corto (mínimo {MIN_JWT_SECRET_BYTES} bytes)")
+    lowered = value.lower()
+    if any(marker in lowered for marker in EXAMPLE_SECRET_MARKERS):
+        raise ConfigError("JWT_SECRET es el valor de ejemplo: genera uno propio")
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str = field(repr=False)
@@ -40,6 +58,7 @@ class Settings:
         missing = [name for name in ("DATABASE_URL", "JWT_SECRET") if not env.get(name)]
         if missing:
             raise ConfigError(f"faltan variables de entorno: {', '.join(missing)}")
+        check_jwt_secret(env["JWT_SECRET"])
 
         optional: dict = {}
         # Un espacio o salto de línea de más en el .env haría que ningún ticket coincidiera (o

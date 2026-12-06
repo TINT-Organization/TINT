@@ -53,6 +53,8 @@ def main(
     try:
         settings = Settings.from_env(env)
     except ConfigError as exc:
+        # El mensaje lleva el motivo, nunca el valor de un secreto.
+        logger.error("configuración inválida, no arranca: %s", exc)
         print(f"analytics: {exc}", file=sys.stderr)
         return 2
 
