@@ -2,6 +2,8 @@
 """Prueba rápida de stream-core levantado (solo stdlib).
 
 Uso:  python3 services/stream-core/scripts/smoke.py [--url http://localhost:8086] [--secret ...] [--audience ...]
+El secreto por defecto es JWT_SECRET del entorno (obligatorio si no se pasa --secret: stream-core no
+arranca con uno de ejemplo ni de menos de 32 bytes).
 La audiencia por defecto es JWT_AUDIENCE del entorno o tint:stream (la propia del servicio, ADR 0030).
 Recorre la tabla de respuestas de WHIP/WHEP (dominio-transmision §3) con tokens HS256 firmados
 aquí, habilitando una sala por la ruta interna /internal/events/start/{id}.
@@ -63,9 +65,11 @@ def call(url, method="GET", tok=None, body=None, ctype=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://localhost:8086")
-    ap.add_argument("--secret", default="test-secret")
+    ap.add_argument("--secret", default=os.environ.get("JWT_SECRET", ""))
     ap.add_argument("--audience", default=AUDIENCE)
     a = ap.parse_args()
+    if not a.secret:
+        sys.exit("falta el secreto: --secret o JWT_SECRET")
     room = f"smoke-{uuid.uuid4()}"
     base = f"{a.url}/api/v1/stream/rooms/{room}"
     failures = 0

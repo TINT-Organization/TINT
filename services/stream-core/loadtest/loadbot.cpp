@@ -46,7 +46,7 @@ namespace {
 struct Options {
   std::string host = "127.0.0.1";
   std::string port = "8086";
-  std::string secret = "dev-secret-change-in-prod";
+  std::string secret;  // JWT_SECRET o --secret: obligatorio
   std::string issuer = "tint-identity";
   std::string audience = "tint:stream";  // audiencia propia (ADR 0030); JWT_AUDIENCE la cambia
   std::string room;
@@ -111,6 +111,10 @@ Options parse_options(int argc, char** argv) {
     o.port = url.substr(colon + 1);
   } else {
     o.host = url;
+  }
+  if (o.secret.empty()) {
+    std::fprintf(stderr, "JWT_SECRET (o --secret) es obligatorio: el mismo que usa stream-core\n");
+    std::exit(2);
   }
   if (o.room.empty()) o.room = "load-" + std::to_string(std::random_device{}());
   return o;

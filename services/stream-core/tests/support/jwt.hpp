@@ -12,7 +12,8 @@
 
 namespace stream::testing {
 
-inline constexpr const char* kSecret = "test-secret";
+inline constexpr const char* kSecret =
+    "stream-core-test-secret-0123456789abcdef";  // >= 32 bytes, como exige la config
 inline constexpr const char* kIssuer = "tint-identity";
 // Audiencia propia de stream-core (ADR 0030) y la legada de la transición.
 inline constexpr const char* kAudience = "tint:stream";

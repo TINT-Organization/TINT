@@ -49,7 +49,8 @@ if ! curl -fs "$URL/healthz" >/dev/null 2>&1; then
 fi
 
 JWT_SECRET="${JWT_SECRET:-$(grep -E '^JWT_SECRET=' "$ROOT/.env" 2>/dev/null | cut -d= -f2- || true)}"
-JWT_SECRET="${JWT_SECRET:-dev-secret-change-in-prod}"
+# Sin valor por defecto: stream-core no arranca con un secreto de ejemplo ni de menos de 32 bytes.
+[ -n "$JWT_SECRET" ] || { echo "JWT_SECRET no está en el entorno ni en el .env de la raíz" >&2; exit 1; }
 # Audiencia del ticket (ADR 0030): la del entorno o la del .env (la que compose le da a stream-core);
 # vacía, el bot usa la propia del servicio (tint:stream).
 JWT_AUDIENCE="${JWT_AUDIENCE:-$(grep -E '^JWT_AUDIENCE=' "$ROOT/.env" 2>/dev/null | cut -d= -f2- || true)}"

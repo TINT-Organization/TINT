@@ -23,12 +23,15 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
 
 env_value() { [[ -f "$root/.env" ]] && grep -E "^$1=" "$root/.env" | cut -d= -f2- | tr -d '"' || true; }
+# Sin valor, un secreto aleatorio de 64 hex: el entorno es propio y stream-core no arranca con uno de
+# ejemplo ni de menos de 32 bytes.
+random_secret() { openssl rand -hex 32; }
 JWT_SECRET="${JWT_SECRET:-$(env_value JWT_SECRET)}"
-JWT_SECRET="${JWT_SECRET:-dev-secret-change-in-prod}"
+JWT_SECRET="${JWT_SECRET:-$(random_secret)}"
 INTERNAL_API_SECRET="${INTERNAL_API_SECRET:-$(env_value INTERNAL_API_SECRET)}"
-INTERNAL_API_SECRET="${INTERNAL_API_SECRET:-dev-internal-secret-change-in-prod}"
+INTERNAL_API_SECRET="${INTERNAL_API_SECRET:-$(random_secret)}"
 TURN_SECRET="${TURN_SECRET:-$(env_value TURN_SECRET)}"
-TURN_SECRET="${TURN_SECRET:-dev-turn-secret-change-in-prod}"
+TURN_SECRET="${TURN_SECRET:-$(random_secret)}"
 
 # El candidato del SFU debe ser una IP que coturn pueda alcanzar como peer (coturn rechaza loopback).
 PUBLIC_IP="${STREAM_PUBLIC_IP:-$(ip route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit }}')}"
@@ -73,7 +76,7 @@ docker run -d --name "$prefix-redis" --network host redis:7-alpine \
 started+=("$prefix-redis")
 
 if ss -lun "( sport = :3478 )" | grep -q 3478; then
-  echo "==> uso el coturn que ya escucha en :3478 (debe usar TURN_SECRET=$TURN_SECRET)"
+  echo "==> uso el coturn que ya escucha en :3478 (debe usar el mismo TURN_SECRET que este script)"
 else
   docker run -d --name "$prefix-coturn" --network host coturn/coturn:4.6.3 \
     --listening-port=3478 --min-port=49160 --max-port=49200 --use-auth-secret \

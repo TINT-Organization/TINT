@@ -9,7 +9,7 @@ using namespace stream;
 namespace {
 
 EnvLookup env(std::map<std::string, std::string> values) {
-  values.try_emplace("JWT_SECRET", "s");
+  values.try_emplace("JWT_SECRET", "stream-core-test-secret-0123456789abcdef");
   values.try_emplace("REDIS_URL", "redis://redis:6379");
   values.try_emplace("STREAM_PUBLIC_IP", "127.0.0.1");
   values.try_emplace("IDENTITY_API_URL", "http://identity-api:8081");
@@ -93,4 +93,44 @@ TEST(Config, RejectsBadPortsAndTurnWithoutSecret) {
   EXPECT_FALSE(load_config(env({{"STREAM_UDP_PORT", "0"}})));
   EXPECT_FALSE(load_config(env({{"TURN_URLS", "turn:x"}})));
   EXPECT_FALSE(load_config(env({{"TURN_TTL_SECONDS", "-1"}})));
+}
+
+// Escenario 4: un secreto vacío, corto o de ejemplo deja a cualquiera firmar tickets. No se arranca.
+TEST(Config, RejectsWeakOrPlaceholderSecrets) {
+  for (const std::string& secret :
+       {std::string("   "), std::string("corto"), std::string(31, 'x'),  // 31 bytes: uno menos del mínimo
+        std::string("dev-secret-change-in-prod-0123456789abcdef"),
+        std::string("una-clave-larga-CHANGE-ME-0123456789abcdef"),
+        std::string("una-clave-larga-ChangeMe-0123456789abcdef"),
+        std::string("  dev-secret-change-in-prod  ")}) {
+    auto c = load_config(env({{"JWT_SECRET", secret}}));
+    ASSERT_FALSE(c) << "'" << secret << "'";
+    EXPECT_NE(c.error().find("JWT_SECRET"), std::string::npos) << c.error();
+    EXPECT_EQ(c.error().find(secret), std::string::npos) << "el error nunca incluye el secreto";
+  }
+}
+
+TEST(Config, AcceptsA32ByteSecretAndTrimsIt) {
+  auto c = load_config(env({{"JWT_SECRET", " " + std::string(32, 'k') + "\t"}}));
+  ASSERT_TRUE(c) << c.error();
+  EXPECT_EQ(c->jwt_secret, std::string(32, 'k'));
+}
+
+TEST(Config, RejectsAudienceSetButBlank) {
+  for (const std::string& blank : {std::string(""), std::string("  "), std::string("\t")}) {
+    auto c = load_config(env({{"JWT_AUDIENCE", blank}}));
+    ASSERT_FALSE(c) << "'" << blank << "'";
+    EXPECT_NE(c.error().find("JWT_AUDIENCE"), std::string::npos) << c.error();
+  }
+}
+
+TEST(Config, TrimsAudiences) {
+  auto c = load_config(env({{"JWT_AUDIENCE", " tint:stream "}, {"JWT_LEGACY_AUDIENCE", "  tint:room\t"}}));
+  ASSERT_TRUE(c) << c.error();
+  EXPECT_EQ(c->jwt_audience, "tint:stream");
+  EXPECT_EQ(c->jwt_legacy_audience, "tint:room");
+
+  c = load_config(env({{"JWT_LEGACY_AUDIENCE", "   "}}));
+  ASSERT_TRUE(c) << c.error();
+  EXPECT_TRUE(c->jwt_legacy_audience.empty()) << "solo espacios = desactivada";
 }

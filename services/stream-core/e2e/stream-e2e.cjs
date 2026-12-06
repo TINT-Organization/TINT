@@ -20,7 +20,10 @@ const WEB = process.env.WEB_URL || 'http://localhost:15173';
 const STREAM_HTTP = process.env.STREAM_HTTP || 'http://127.0.0.1:18086';
 const STUB_PORT = Number(process.env.STUB_PORT || 18081);
 const GRACE_S = Number(process.env.GRACE_S || 10);
-const INTERNAL = process.env.INTERNAL_API_SECRET || 'dev-internal-secret-change-in-prod';
+// Los secretos los genera o lee run.sh; sin ellos no hay valor por defecto que valga.
+const SECRET = process.env.JWT_SECRET;
+const INTERNAL = process.env.INTERNAL_API_SECRET;
+if (!SECRET || !INTERNAL) throw new Error('JWT_SECRET e INTERNAL_API_SECRET son obligatorias (las pasa run.sh)');
 const ROOM = `e2e-live-${mode}-${Date.now()}`;
 const TTFF_ROUNDS = Number(process.env.TTFF_ROUNDS || 5); // recargas por viewer
 const G2G_MS = Number(process.env.G2G_MS || 15000);
@@ -32,7 +35,7 @@ function sign(claims) {
   const head = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const body = b64url(JSON.stringify(claims));
   const sig = crypto
-    .createHmac('sha256', process.env.JWT_SECRET || 'dev-secret-change-in-prod')
+    .createHmac('sha256', SECRET)
     .update(`${head}.${body}`)
     .digest();
   return `${head}.${body}.${b64url(sig)}`;

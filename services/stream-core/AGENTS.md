@@ -115,9 +115,9 @@ make e2e-stream
 | `STREAM_MAX_VIEWERS` | `50` | Cupo por sala (1–50). El viewer siguiente recibe `409 ROOM_FULL`. |
 | `STREAM_HOST_GRACE_S` | `60` | Gracia del host (10–300 s). |
 | `REDIS_URL` | — (obligatoria) | Revocación y estado de la sala. |
-| `JWT_SECRET` / `JWT_ISSUER` | — / `tint-identity` | Iguales a los de identity-api. |
-| `JWT_AUDIENCE` | `tint:stream` | Audiencia propia de stream-core (ADR 0030): `aud` (string o lista) debe contenerla. Compose le da `tint:stream`. |
-| `JWT_LEGACY_AUDIENCE` | vacío | Transición del ADR 0030: si tiene valor (p. ej. `tint:room`), también se acepta esa audiencia. Vacía = desactivada (falla cerrado). |
+| `JWT_SECRET` / `JWT_ISSUER` | — / `tint-identity` | Iguales a los de identity-api. `JWT_SECRET` se recorta y stream-core **no arranca** (sale con `2` y registra el motivo, nunca el valor) si queda vacío, tiene menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas). |
+| `JWT_AUDIENCE` | `tint:stream` | Audiencia propia de stream-core (ADR 0030): `aud` (string o lista) debe contenerla. Compose le da `tint:stream`. Definida pero en blanco: no arranca. |
+| `JWT_LEGACY_AUDIENCE` | vacío | Transición del ADR 0030: si tiene valor (p. ej. `tint:room`, se recorta), también se acepta esa audiencia. Vacía o en blanco = desactivada (falla cerrado). |
 | `ALLOWED_ORIGINS` | `localhost:5173,127.0.0.1:5173` | `host[:puerto]`. En compose viene de `STREAM_ALLOWED_ORIGINS`. |
 | `IDENTITY_API_URL` / `INTERNAL_API_SECRET` | — (obligatorias) | Para `POST /api/v1/internal/rooms/{id}/disable` con `X-Internal-Token`. |
 | `STUN_URLS` / `TURN_URLS` / `TURN_SECRET` / `TURN_TTL_SECONDS` | vacío / vacío / vacío / `3600` | Se entregan al cliente en `Link` y en `/ice-servers` (REST API de TURN, igual que voice-core). |
