@@ -26,7 +26,7 @@ def load_script():
 
 EXAMPLE = """# Comentario de la plantilla
 POSTGRES_PASSWORD=tint
-JWT_SECRET=dev-secret-change-in-prod
+JWT_SECRET=
 
 # Sección nueva
 CHAT_META_PEPPER=chat-meta-dev-pepper-change-me
@@ -48,15 +48,36 @@ class EnvSyncTests(unittest.TestCase):
 
     def test_creates_env_from_the_template_when_missing(self):
         added = self.mod.sync(self.env, self.example)
-        self.assertEqual(self.env.read_text(encoding="utf-8"), EXAMPLE)
+        content = self.env.read_text(encoding="utf-8")
+        self.assertEqual(re.sub(r"(?m)^JWT_SECRET=.*$", "JWT_SECRET=", content), EXAMPLE)
         self.assertEqual(added, ["POSTGRES_PASSWORD", "JWT_SECRET", "CHAT_META_PEPPER", "LOG_LEVEL"])
 
+    def test_generates_random_secrets_left_empty_in_the_template(self):
+        # Escenario 4 (ADR 0030): los servicios no arrancan con un secreto vacío o de ejemplo.
+        self.mod.sync(self.env, self.example)
+        first = re.search(r"(?m)^JWT_SECRET=([0-9a-f]{64})$", self.env.read_text(encoding="utf-8"))
+        self.assertIsNotNone(first, "JWT_SECRET debe generarse con 32 bytes aleatorios en hex")
+        other = self.dir / ".env.other"
+        self.mod.sync(other, self.example)
+        self.assertNotIn(first.group(1), other.read_text(encoding="utf-8"), "cada .env tiene su propio secreto")
+
+    def test_replaces_sample_secrets_left_by_an_old_template(self):
+        self.env.write_text("JWT_SECRET=dev-secret-change-in-prod\nTURN_SECRET=propio-de-mi-maquina-0123456789abcdef\n", encoding="utf-8")
+        replaced = self.mod.sync(self.env, self.example)
+        content = self.env.read_text(encoding="utf-8")
+        self.assertIn("JWT_SECRET", replaced)
+        self.assertNotIn("change-in-prod", content)
+        self.assertRegex(content, r"(?m)^JWT_SECRET=[0-9a-f]{64}$")
+        self.assertIn("TURN_SECRET=propio-de-mi-maquina-0123456789abcdef\n", content, "un secreto propio no se toca")
+        self.assertEqual(content.count("JWT_SECRET="), 1)
+
     def test_appends_only_missing_variables_and_keeps_existing_values(self):
-        self.env.write_text("# mío\nPOSTGRES_PASSWORD=mi-clave\nJWT_SECRET=otro\nEXTRA_LOCAL=1\n", encoding="utf-8")
+        mine = "# mío\nPOSTGRES_PASSWORD=mi-clave\nJWT_SECRET=otro-secreto-propio-de-mas-de-32-bytes\nEXTRA_LOCAL=1\n"
+        self.env.write_text(mine, encoding="utf-8")
         added = self.mod.sync(self.env, self.example)
         self.assertEqual(added, ["CHAT_META_PEPPER", "LOG_LEVEL"])
         content = self.env.read_text(encoding="utf-8")
-        self.assertTrue(content.startswith("# mío\nPOSTGRES_PASSWORD=mi-clave\nJWT_SECRET=otro\nEXTRA_LOCAL=1\n"))
+        self.assertTrue(content.startswith(mine))
         self.assertIn("CHAT_META_PEPPER=chat-meta-dev-pepper-change-me\n", content)
         self.assertIn("LOG_LEVEL=info\n", content)
         self.assertEqual(content.count("POSTGRES_PASSWORD="), 1)
