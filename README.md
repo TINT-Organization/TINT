@@ -344,8 +344,9 @@ Compatible con **Linux**, **macOS** y **Windows** (PowerShell / WSL2):
 # 1. Clonar el repositorio y entrar al directorio
 git clone https://github.com/TINTOrganization/TINT.git && cd TINT
 
-# 2. Crear el archivo de entorno a partir de la plantilla preconfigurada
-cp .env.example .env    # En Windows CMD: copy .env.example .env
+# 2. Crear .env desde la plantilla; genera JWT_SECRET, TURN_SECRET e INTERNAL_API_SECRET al azar
+#    (la plantilla los trae vacíos y env-check rechaza secretos de ejemplo, ADR 0030)
+make env-sync          # Sin make (Windows): python scripts/env_sync.py
 
 # 3. Construir imágenes y arrancar todos los servicios en segundo plano (R10)
 docker compose up -d --build
@@ -400,7 +401,7 @@ Una vez finalizado el arranque (típicamente 2–4 minutos):
 
 - **Prueba de punta a punta con navegador real** (opcional, unos 6 min): `make e2e-system`. Abre Chromium por `https://localhost`, inicia sesión con el emulador y recorre dos flujos. En la watch party: subida de vídeo, invitada por link, reproducción sincronizada, chat, encuesta, trivia y KPIs. En la transmisión en vivo: pantalla del host, invitada viéndola, chat, encuesta, trivia, voz en escenario y fin del evento. Con `OUT=/ruta make e2e-system` guarda una captura de cada paso.
 
-- **Si ya tenías un `.env`** de una versión anterior: `make env-sync` no modifica valores existentes. Añade `,localhost` a `SYNC_ALLOWED_ORIGINS`, `SOCIAL_ALLOWED_ORIGINS` y `VOICE_ALLOWED_ORIGINS`, y define `MINIO_CORS_ALLOW_ORIGIN=https://localhost,http://localhost:5173`. Si falta alguno, por `https://localhost` la voz se queda en "Reconectando…" o la subida de vídeos falla por CORS.
+- **Si ya tenías un `.env`** de una versión anterior: `make env-sync` no modifica valores existentes, salvo `JWT_SECRET`, `TURN_SECRET` e `INTERNAL_API_SECRET` si aún tienen el valor de ejemplo (`*change-in-prod*`): los reemplaza por secretos aleatorios, porque `env-check` y los servicios ya no arrancan con ellos (ADR 0030). Añade `,localhost` a `SYNC_ALLOWED_ORIGINS`, `SOCIAL_ALLOWED_ORIGINS` y `VOICE_ALLOWED_ORIGINS`, y define `MINIO_CORS_ALLOW_ORIGIN=https://localhost,http://localhost:5173`. Si falta alguno, por `https://localhost` la voz se queda en "Reconectando…" o la subida de vídeos falla por CORS.
 
 ### 4. Apagado y reinicio
 ```bash
@@ -414,7 +415,7 @@ docker compose down -v && docker compose up -d
 ### 5. Solución de problemas comunes (AC3)
 | Error o síntoma | Causa probable | Solución inmediata |
 | :--- | :--- | :--- |
-| `Missing required variables in .env` | No se creó `.env`, una variable requerida quedó vacía o un `git pull` trajo variables nuevas. | Ejecutar `make env-sync` (añade solo las que faltan) o `cp .env.example .env` si no hay `.env`. `env-check` valida los secretos antes de levantar el stack. |
+| `Missing required variables in .env` | No se creó `.env`, una variable requerida quedó vacía o un `git pull` trajo variables nuevas. | Ejecutar `make env-sync` (añade solo las que faltan y genera los secretos al azar). `env-check` valida los secretos antes de levantar el stack. |
 | `bind: address already in use` (`80`, `443`, `5432`, `6379`, `27017`) | Conflicto con un servicio local (Apache, Nginx, PostgreSQL, Redis o MongoDB nativos). | Detener el servicio en conflicto o cambiar puertos en `.env` (ej. `GATEWAY_HTTP_PORT=8080`, `GATEWAY_HTTPS_PORT=8443`). |
 | Advertencia de certificado SSL no seguro en `https://localhost` | Caddy genera certificados TLS autofirmados locales para desarrollo. | En el navegador, pulsar **Avanzado** → **Continuar a localhost (no seguro)**, o acceder directamente vía `http://localhost:5173`. |
 | Docker daemon no responde o falla por memoria | Docker Desktop está detenido o tiene asignado < 4 GB de RAM. | Iniciar Docker Desktop y en *Settings* → *Resources* asignar al menos 4 GB de memoria y 2 CPUs. |

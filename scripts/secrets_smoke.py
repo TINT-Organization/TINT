@@ -19,7 +19,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import time
@@ -121,9 +120,9 @@ def verify_ac2_startup_from_env_example() -> list[str]:
     errors: list[str] = []
     print("\n--- Verificando AC2: Arranque desde .env.example con env-check ---")
 
-    if not ENV_FILE.exists():
-        print("==> Copiando .env.example a .env")
-        shutil.copyfile(ENV_EXAMPLE, ENV_FILE)
+    # La plantilla trae los secretos vacíos (ADR 0030): env_sync crea .env y los genera al azar.
+    print("==> Sincronizando .env desde .env.example (scripts/env_sync.py)")
+    run_cmd([sys.executable, str(ROOT / "scripts" / "env_sync.py"), str(ENV_FILE), str(ENV_EXAMPLE)], check=False)
 
     print("==> Ejecutando docker compose up para env-check, redis y sync-core...")
     res = run_cmd(
@@ -159,7 +158,7 @@ def verify_ac3_secret_recreation() -> list[str]:
     print("\n--- Verificando AC3: Actualización de secreto en runtime (up -d --no-build) ---")
 
     original_env_content = ENV_FILE.read_text(encoding="utf-8")
-    test_secret_value = "smoke-test-secret-rotated-value-12345"
+    test_secret_value = "smoke-test-secret-rotated-value-0123456789abcdef"
 
     try:
         # Reemplazar JWT_SECRET en .env
