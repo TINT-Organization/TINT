@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	secret = "test-secret"
+	secret = "test-secret-0123456789abcdefghijkl"
 	room   = "room-1"
 )
 
