@@ -7,6 +7,7 @@ import { requireAuthHost } from './auth.js';
 import { requireRoomOwner } from './requireRoomOwner.js';
 import type { GuestTokenPayload } from '../modules/auth/auth.service.js';
 import { acceptedAudiences } from '../modules/auth/audiences.js';
+import { verifyOwnToken } from '../modules/auth/ownToken.js';
 import { auditDenied } from '../modules/audit/audit.events.js';
 import { logger } from '../logging.js';
 
@@ -43,11 +44,8 @@ export async function requireRoomGuest(req: Request, res: Response, next: NextFu
   try {
     // Solo la sesión del invitado (`tint:api`, o la legada mientras dure la transición de
     // ADR 0030): un ticket de servicio no sirve contra identity-api.
-    payload = jwt.verify(token, env.JWT_SECRET, {
-      algorithms: ['HS256'],
-      issuer: env.JWT_ISSUER,
-      audience: acceptedAudiences(env.JWT_AUDIENCE),
-    }) as GuestTokenPayload;
+    // `exp` obligatorio (escenario 4).
+    payload = verifyOwnToken(token, acceptedAudiences(env.JWT_AUDIENCE)) as GuestTokenPayload;
   } catch {
     return res.status(401).json({ error: 'Invalid token' });
   }

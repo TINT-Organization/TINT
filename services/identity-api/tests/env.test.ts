@@ -132,3 +132,18 @@ describe('loadEnv: arranque', () => {
     expect(JSON.stringify([message, fields])).not.toContain(secret);
   });
 });
+
+describe('parseEnv: TTL acotados (escenario 4)', () => {
+  it.each(['SERVICE_TICKET_TTL_SECONDS', 'SYNC_TICKET_TTL_SECONDS'])('%s admite como máximo 3600 s', (name) => {
+    expect((parseEnv({ ...base, [name]: '3600' }) as Record<string, unknown>)[name]).toBe(3600);
+    expect(() => parseEnv({ ...base, [name]: '3601' })).toThrow();
+  });
+
+  it('GUEST_TOKEN_TTL_HOURS es un entero positivo de como máximo 24, 4 por defecto', () => {
+    expect(parseEnv({ ...base }).GUEST_TOKEN_TTL_HOURS).toBe(4);
+    expect(parseEnv({ ...base, GUEST_TOKEN_TTL_HOURS: '24' }).GUEST_TOKEN_TTL_HOURS).toBe(24);
+    for (const bad of ['0', '-1', '25', '1.5', 'abc']) {
+      expect(() => parseEnv({ ...base, GUEST_TOKEN_TTL_HOURS: bad })).toThrow();
+    }
+  });
+});

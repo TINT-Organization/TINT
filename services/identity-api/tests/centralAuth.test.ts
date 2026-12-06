@@ -84,6 +84,44 @@ function roomToken(
 
 const ticket = (audience: string, expiresIn: string | number = '5m') => roomToken({}, expiresIn, env.JWT_SECRET, audience);
 
+describe('centralTokenCheck · exp obligatorio (escenario 4)', () => {
+  const claims = { sub: 'guest:1', role: 'participant', room_id: 'room-1', nick: 'Ada', jti: 'jti-1' };
+  const noExp = (audience: string) =>
+    jwt.sign(claims, env.JWT_SECRET, { algorithm: 'HS256', issuer: env.JWT_ISSUER, audience });
+
+  it('rechaza con 401 un HS256 sin exp en una ruta REST', async () => {
+    const response = mockResponse();
+    await centralTokenCheck(
+      { headers: { authorization: `Bearer ${noExp('tint:api')}`, 'x-forwarded-uri': '/api/v1/rooms/room-1' } } as any,
+      response,
+      vi.fn(),
+    );
+    expect(response.status).toHaveBeenCalledWith(401);
+  });
+
+  it('rechaza con 401 un HS256 sin exp en un handshake /ws/* (aunque allí se ignore la caducidad)', async () => {
+    const response = mockResponse();
+    await centralTokenCheck(
+      { headers: { 'x-forwarded-uri': `/ws/sync?token=${noExp('tint:sync')}` } } as any,
+      response,
+      vi.fn(),
+    );
+    expect(response.status).toHaveBeenCalledWith(401);
+  });
+
+  it('rechaza con 401 un exp no numérico', async () => {
+    // Payload en texto: jsonwebtoken no valida los claims y deja pasar un exp de texto.
+    const token = jwt.sign(
+      JSON.stringify({ ...claims, exp: '9999999999', iss: env.JWT_ISSUER, aud: 'tint:sync' }),
+      env.JWT_SECRET,
+      { algorithm: 'HS256' },
+    );
+    const response = mockResponse();
+    await centralTokenCheck({ headers: { 'x-forwarded-uri': `/ws/sync?token=${token}` } } as any, response, vi.fn());
+    expect(response.status).toHaveBeenCalledWith(401);
+  });
+});
+
 describe('centralTokenCheck · WebSocket handshakes', () => {
   it('accepts the room token from the ?token= query of a /ws/* upgrade', async () => {
     const response = mockResponse();

@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { isTokenRevoked } from '../modules/tokens/revocation.js';
 import { acceptedAudiences, audienceForRoute } from '../modules/auth/audiences.js';
+import { verifyOwnToken } from '../modules/auth/ownToken.js';
 import { requireAuthHost } from './auth.js';
 
 function bearer(req: Request) {
@@ -29,14 +30,9 @@ function websocketToken(req: Request) {
   return new URLSearchParams(uri.slice(query + 1)).get('token') || null;
 }
 
-/** Firma, emisor y audiencia de un HS256 propio. La audiencia es la de la ruta (ADR 0030). */
-function verifyOwnToken(token: string, audience: string, ignoreExpiration = false) {
-  return jwt.verify(token, env.JWT_SECRET, {
-    algorithms: ['HS256'],
-    issuer: env.JWT_ISSUER,
-    audience: acceptedAudiences(audience),
-    ignoreExpiration,
-  }) as jwt.JwtPayload;
+/** Firma, emisor, audiencia y `exp` de un HS256 propio. La audiencia es la de la ruta (ADR 0030). */
+function verifyRouteToken(token: string, audience: string, ignoreExpiration = false) {
+  return verifyOwnToken(token, acceptedAudiences(audience), ignoreExpiration);
 }
 
 /**
@@ -51,7 +47,7 @@ function checkWebsocketToken(token: string, audience: string | null, res: Respon
     return unauthorized(res);
   }
   try {
-    const payload = verifyOwnToken(token, audience, true);
+    const payload = verifyRouteToken(token, audience, true);
     if (!payload.sub) {
       return unauthorized(res);
     }
@@ -105,7 +101,7 @@ export async function centralTokenCheck(req: Request, res: Response, next: NextF
 
   if (decoded.header.alg === 'HS256') {
     try {
-      const payload = verifyOwnToken(token, audience);
+      const payload = verifyRouteToken(token, audience);
       if (!payload.sub || (payload.jti && await isTokenRevoked(payload.jti))) {
         return unauthorized(res);
       }
