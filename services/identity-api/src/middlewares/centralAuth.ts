@@ -3,7 +3,9 @@ import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { isTokenRevoked } from '../modules/tokens/revocation.js';
 import { acceptedAudiences, audienceForRoute, normalizeRoutePath } from '../modules/auth/audiences.js';
-import { verifyOwnToken } from '../modules/auth/ownToken.js';
+import { rejectionReason, verifyOwnToken, type RejectionReason } from '../modules/auth/ownToken.js';
+import { auditDenied } from '../modules/audit/audit.events.js';
+import { logger } from '../logging.js';
 import { requireAuthHost } from './auth.js';
 
 function bearer(req: Request) {
@@ -35,30 +37,47 @@ function verifyRouteToken(token: string, audience: string, ignoreExpiration = fa
   return verifyOwnToken(token, acceptedAudiences(audience), ignoreExpiration);
 }
 
-/**
- * En `/ws/*` se exige la firma, el emisor y la audiencia, pero no se rechazan la caducidad ni la
- * revocación: cada servicio vuelve a verificar el token y, tras el upgrade, cierra con `4003` o
- * `4001`. Si el gateway respondiera 401 antes del upgrade el navegador solo vería `1006`,
- * reintentaría sin fin y no podría mostrar el aviso (lección de ADR 0014).
- */
-function checkWebsocketToken(token: string, audience: string | null, res: Response) {
-  const decoded = jwt.decode(token, { complete: true }) as jwt.Jwt | null;
-  if (decoded?.header?.alg !== 'HS256' || !audience) {
-    return unauthorized(res);
-  }
-  try {
-    const payload = verifyRouteToken(token, audience, true);
-    if (!payload.sub) {
-      return unauthorized(res);
-    }
-    return forwardTokenIdentity(res, payload);
-  } catch {
-    return unauthorized(res);
-  }
+/** Lo que se registra de una petición rechazada: nunca el token ni la query. */
+interface CheckContext {
+  audience: string | null;
+  route: string | null;
 }
 
-function unauthorized(res: Response) {
+/**
+ * 401 del `forward_auth`. Deja rastro (escenario 4): un `warn` con el motivo, la audiencia
+ * esperada y la ruta normalizada (sin query, que en `/ws/*` lleva el token), y `access.denied` en
+ * `audit:events` sin actor (el token no está verificado; el `sub` del invitado nunca va a la bitácora).
+ */
+function unauthorized(res: Response, reason: RejectionReason, ctx: CheckContext) {
+  logger.warn('auth/check: token rechazado', {
+    reason,
+    expected_audience: ctx.audience,
+    route: ctx.route,
+  });
+  void auditDenied({});
   return res.status(401).json({ error: 'Invalid token' });
+}
+
+/**
+ * En `/ws/*` se exige la firma, el emisor, la audiencia y un `exp` numérico, pero no se rechazan la
+ * caducidad ni la revocación: cada servicio vuelve a verificar el token y, tras el upgrade, cierra
+ * con `4003` o `4001`. Si el gateway respondiera 401 antes del upgrade el navegador solo vería
+ * `1006`, reintentaría sin fin y no podría mostrar el aviso (lección de ADR 0014).
+ */
+function checkWebsocketToken(token: string, ctx: CheckContext, res: Response) {
+  const decoded = jwt.decode(token, { complete: true }) as jwt.Jwt | null;
+  if (!decoded) return unauthorized(res, 'malformed', ctx);
+  if (decoded.header?.alg !== 'HS256') return unauthorized(res, 'wrong_algorithm', ctx);
+  if (!ctx.audience) return unauthorized(res, 'no_route_audience', ctx);
+  try {
+    const payload = verifyRouteToken(token, ctx.audience, true);
+    if (!payload.sub) {
+      return unauthorized(res, 'missing_sub', ctx);
+    }
+    return forwardTokenIdentity(res, payload);
+  } catch (err) {
+    return unauthorized(res, rejectionReason(err), ctx);
+  }
 }
 
 function forwardIdentity(res: Response, identity: Record<string, unknown>) {
@@ -87,45 +106,47 @@ function forwardTokenIdentity(res: Response, payload: jwt.JwtPayload) {
  * acepta mientras tenga valor.
  */
 export async function centralTokenCheck(req: Request, res: Response, next: NextFunction) {
-  const audience = audienceForRoute(forwardedUri(req));
+  const uri = forwardedUri(req);
+  const ctx: CheckContext = { audience: audienceForRoute(uri), route: normalizeRoutePath(uri) };
   const token = bearer(req);
   if (!token) {
     const wsToken = websocketToken(req);
-    return wsToken ? checkWebsocketToken(wsToken, audience, res) : unauthorized(res);
+    return wsToken ? checkWebsocketToken(wsToken, ctx, res) : unauthorized(res, 'missing_token', ctx);
   }
 
   const decoded = jwt.decode(token, { complete: true }) as jwt.Jwt | null;
-  if (!decoded?.header?.alg || !audience) {
-    return unauthorized(res);
-  }
+  if (!decoded?.header?.alg) return unauthorized(res, 'malformed', ctx);
+  if (!ctx.audience) return unauthorized(res, 'no_route_audience', ctx);
 
   if (decoded.header.alg === 'HS256') {
     try {
-      const payload = verifyRouteToken(token, audience);
-      if (!payload.sub || (payload.jti && await isTokenRevoked(payload.jti))) {
-        return unauthorized(res);
-      }
+      const payload = verifyRouteToken(token, ctx.audience);
+      if (!payload.sub) return unauthorized(res, 'missing_sub', ctx);
+      if (payload.jti && await isTokenRevoked(payload.jti)) return unauthorized(res, 'revoked', ctx);
       return forwardTokenIdentity(res, payload);
-    } catch {
-      return unauthorized(res);
+    } catch (err) {
+      return unauthorized(res, rejectionReason(err), ctx);
     }
   }
 
-  // ID token de Firebase del host: RS256 o, solo en modo emulador, `none` (requireAuthHost decide).
-  // Solo hacia rutas de identity-api: los demás servicios piden su ticket (ADR 0030).
-  if ((decoded.header.alg === 'RS256' || decoded.header.alg === 'none') && audience === env.JWT_AUDIENCE) {
-    return requireAuthHost(req, res, () => {
-      const user = req.user;
-      if (!user) {
-        return unauthorized(res);
-      }
-      return forwardIdentity(res, {
-        'X-User-Id': user.id,
-        'X-User-Sub': user.providerSub,
-        'X-User-Role': 'host',
-      });
-    });
+  if (decoded.header.alg !== 'RS256' && decoded.header.alg !== 'none') {
+    return unauthorized(res, 'wrong_algorithm', ctx);
   }
-
-  return unauthorized(res);
+  // ID token de Firebase del host: RS256 o, solo en modo emulador, `none` (requireAuthHost decide,
+  // y registra y audita sus propios 401). Solo hacia rutas de identity-api: los demás servicios
+  // piden su ticket (ADR 0030).
+  if (ctx.audience !== env.JWT_AUDIENCE) {
+    return unauthorized(res, 'host_token_not_allowed', ctx);
+  }
+  return requireAuthHost(req, res, () => {
+    const user = req.user;
+    if (!user) {
+      return unauthorized(res, 'invalid_token', ctx);
+    }
+    return forwardIdentity(res, {
+      'X-User-Id': user.id,
+      'X-User-Sub': user.providerSub,
+      'X-User-Role': 'host',
+    });
+  });
 }

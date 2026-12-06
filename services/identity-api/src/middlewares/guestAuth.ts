@@ -7,7 +7,7 @@ import { requireAuthHost } from './auth.js';
 import { requireRoomOwner } from './requireRoomOwner.js';
 import type { GuestTokenPayload } from '../modules/auth/auth.service.js';
 import { acceptedAudiences } from '../modules/auth/audiences.js';
-import { verifyOwnToken } from '../modules/auth/ownToken.js';
+import { rejectionReason, verifyOwnToken, type RejectionReason } from '../modules/auth/ownToken.js';
 import { auditDenied } from '../modules/audit/audit.events.js';
 import { logger } from '../logging.js';
 
@@ -30,6 +30,22 @@ function roomIdParam(req: Request) {
 }
 
 /**
+ * 401 de un guest token rechazado. Deja rastro (escenario 4): un `warn` con el motivo, la audiencia
+ * esperada y la ruta sin query (nunca el token), y `access.denied` con la sala de la URL y sin actor
+ * (el `sub` del invitado nunca va a la bitácora).
+ */
+function rejectGuest(req: Request, res: Response, reason: RejectionReason, error = 'Invalid token') {
+  const roomId = roomIdParam(req);
+  logger.warn('guestAuth: token rechazado', {
+    reason,
+    expected_audience: env.JWT_AUDIENCE,
+    route: (req.originalUrl ?? '').split('?')[0],
+  });
+  void auditDenied({ roomId });
+  return res.status(401).json({ error });
+}
+
+/**
  * Exige un guest token HS256 emitido por identity-api para la sala `:id`
  * (audiencia `tint:api`, o la legada mientras dure la transición de ADR 0030) y cuyo `jti` no esté revocado
  * (ni `guest_sessions.revoked` en BD ni la clave Redis `token:revoked:{jti}`).
@@ -38,19 +54,21 @@ function roomIdParam(req: Request) {
 export async function requireRoomGuest(req: Request, res: Response, next: NextFunction) {
   const token = bearer(req);
   if (!token) {
-    return res.status(401).json({ error: 'Unauthorized' });
+    return rejectGuest(req, res, 'missing_token', 'Unauthorized');
   }
   let payload: GuestTokenPayload;
   try {
     // Solo la sesión del invitado (`tint:api`, o la legada mientras dure la transición de
-    // ADR 0030): un ticket de servicio no sirve contra identity-api.
-    // `exp` obligatorio (escenario 4).
+    // ADR 0030): un ticket de servicio no sirve contra identity-api. `exp` obligatorio (escenario 4).
     payload = verifyOwnToken(token, acceptedAudiences(env.JWT_AUDIENCE)) as GuestTokenPayload;
-  } catch {
-    return res.status(401).json({ error: 'Invalid token' });
+  } catch (err) {
+    return rejectGuest(req, res, rejectionReason(err));
   }
-  if (payload.role !== 'participant' || !payload.jti || !payload.room_id) {
-    return res.status(401).json({ error: 'Invalid token' });
+  if (payload.role !== 'participant') {
+    return rejectGuest(req, res, 'wrong_role');
+  }
+  if (!payload.jti || !payload.room_id) {
+    return rejectGuest(req, res, 'missing_claims');
   }
   const roomId = roomIdParam(req);
   if (payload.room_id !== roomId) {
@@ -62,7 +80,7 @@ export async function requireRoomGuest(req: Request, res: Response, next: NextFu
   try {
     session = (await findGuestSession(payload.jti)) ?? null;
     if (session?.revoked || (await isTokenRevoked(payload.jti))) {
-      return res.status(401).json({ error: 'Token revoked' });
+      return rejectGuest(req, res, 'revoked', 'Token revoked');
     }
   } catch (err) {
     logger.error('guestAuth: no se pudo comprobar la revocación', { error: (err as Error).message });

@@ -127,9 +127,12 @@ Middlewares: `requireAuthHost`, `requireRoomOwner` (no filtra por estado de la s
 | `POST /rooms/:id/bans` · `DELETE /rooms/:id/bans/:banId` | `ban.create` · `ban.delete` | Tras guardar o borrar el bloqueo |
 | `requireAuthHost` (401) · `requireRoomOwner` (403) | `access.denied` | `outcome=denied`; el 401 va sin actor. El 500 de la BD no publica |
 | `requireRoomGuest` (403, otra sala) · `POST /rooms/:id/tickets/:service` (403: invitado pidiendo `analytics` o bloqueado) | `access.denied` | `outcome=denied`, con `room_id` y **sin actor** (el `sub` del invitado nunca va a la bitácora) |
+| `requireRoomGuest` (401: sin token, firma, `iss`, `aud`, `exp`, rol, claims o revocado) | `access.denied` | `outcome=denied`, con el `room_id` de la URL y **sin actor**. Además un log `warn` `guestAuth: token rechazado` (ver abajo) |
+| `GET /internal/auth/check` (cada 401 propio) | `access.denied` | `outcome=denied`, **sin actor ni sala** (el token no está verificado). Además un log `warn` `auth/check: token rechazado`. Los 401 del ID token de Firebase los publica `requireAuthHost` |
 
 - Campos: `event_id` (UUID v4), `action`, `outcome` (`ok`/`denied`), `occurred_at`, `source=identity-api`; opcionales `actor_id` = `users.provider_sub` (nunca `users.id`), `actor_role` (`host`/`service`) y `room_id` (**solo si es un UUID**: un id inventado en la URL no llega a la bitácora). Nunca email, nombre, nick, `sub` del invitado, `jti`, IP ni tokens.
 - Si la acción no ocurre (400, 404, 409, 410, 503) no se publica nada.
+- **Tokens rechazados (escenario 4):** `requireRoomGuest` y `auth/check` registran cada 401 con `warn` y los campos `reason` (`missing_token`, `malformed`, `wrong_algorithm`, `bad_signature`, `wrong_audience`, `wrong_issuer`, `expired`, `not_active`, `missing_exp`, `missing_sub`, `missing_claims`, `wrong_role`, `revoked`, `no_route_audience`, `host_token_not_allowed`, `invalid_token`), `expected_audience` y `route` (la ruta normalizada, **sin query**: en `/ws/*` la query lleva el token). Nunca el token ni sus claims (`src/modules/auth/ownToken.ts`, `rejectionReason`).
 - **Best-effort**, igual que analítica: se llama con `void` después de responder; la promesa nunca rechaza y el error solo se registra con la acción. Un fallo de Redis no cambia la respuesta; el hueco se ve en la medición "hechas vs registradas".
 
 ## Reglas de Dominio
