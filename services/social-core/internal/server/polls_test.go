@@ -132,7 +132,7 @@ func counts(m map[string]any) []float64 {
 }
 
 func TestPollCreateBroadcastsAndRejectsSecond(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	url, _ := redisReplica(t, mr, secret, clock, timers)
@@ -187,7 +187,7 @@ func TestPollCreateBroadcastsAndRejectsSecond(t *testing.T) {
 }
 
 func TestPollVoteCoalescedAndMyVote(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	url, _ := redisReplica(t, mr, secret, clock, timers)
@@ -282,7 +282,7 @@ func TestPollVoteCoalescedAndMyVote(t *testing.T) {
 }
 
 func TestPollAutoClosesByTimeAcrossReplicasOnce(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock := newTestClock()
 	timersA, timersB := &fakeTimers{}, &fakeTimers{}
@@ -330,7 +330,7 @@ func TestPollAutoClosesByTimeAcrossReplicasOnce(t *testing.T) {
 }
 
 func TestPollStateOnJoin(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	url, _ := redisReplica(t, mr, secret, clock, timers)
@@ -371,7 +371,7 @@ func TestPollStateOnJoin(t *testing.T) {
 }
 
 func TestPollsUnavailableWithoutRedis(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	url := laserURL(t, testDeps(secret))
 	h, colH := joinCol(t, url, roleTicket(t, secret, "host-1", "Ana", "host", "r1"))
 	defer h.Close(websocket.StatusNormalClosure, "")

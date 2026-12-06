@@ -39,7 +39,7 @@ Servicio en Go que lleva la interacción de la audiencia por WebSocket (`/ws/soc
 
 ## 2. Arquitectura interna
 
-`main.go` solo llama a `server.Run(os.Getenv)`. `server.DefaultDeps` decide el modo: **con `REDIS_URL`** cablea los stores de Redis, el Pub/Sub entre réplicas, la revocación y la analítica; **sin `REDIS_URL`** queda en modo memoria (una réplica, sin moderación, encuestas, recap, trivias ni revocación).
+`main.go` solo llama a `server.Run(os.LookupEnv)`, que falla rápido con un `JWT_SECRET` inseguro o una `JWT_AUDIENCE` vacía. `server.DefaultDeps` decide el modo: **con `REDIS_URL`** cablea los stores de Redis, el Pub/Sub entre réplicas, la revocación y la analítica; **sin `REDIS_URL`** queda en modo memoria (una réplica, sin moderación, encuestas, recap, trivias ni revocación).
 
 ```mermaid
 flowchart LR
@@ -477,9 +477,9 @@ Fuente: [`internal/server/server.go`](internal/server/server.go), [`docker-compo
 | Variable | Por defecto | Descripción |
 | :--- | :--- | :--- |
 | `SOCIAL_CORE_ADDR` | `:8082` | Dirección de escucha. |
-| `JWT_SECRET` | — (obligatoria) | Secreto HS256 compartido con identity-api. Sin él no arranca. |
+| `JWT_SECRET` | — (obligatoria) | Secreto HS256 compartido con identity-api. No arranca si, recortado, está vacío, mide menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas); el log dice el motivo, nunca el valor. |
 | `JWT_ISSUER` | `tint-identity` | `iss` esperado en HS256. |
-| `JWT_AUDIENCE` | `tint:room` | Audiencia propia en HS256 (`tint:social` en Compose, ADR 0030). |
+| `JWT_AUDIENCE` | `tint:social` | Audiencia propia en HS256 (ADR 0030). Definida pero vacía, no arranca. |
 | `JWT_LEGACY_AUDIENCE` | vacía | Audiencia legada aceptada durante la transición (`tint:room`); vacía = desactivada. |
 | `ALLOWED_ORIGINS` | `localhost:5173,127.0.0.1:5173` | Orígenes permitidos en el handshake. En docker compose se toma de `SOCIAL_ALLOWED_ORIGINS`. |
 | `REDIS_URL` | vacía (modo memoria, una réplica) | Historial, Pub/Sub, revocación, moderación, encuestas, recap, trivias, analítica y la cola de metadatos del chat. |
@@ -499,7 +499,7 @@ docker compose up -d redis social-core     # ws://localhost:8082/ws/social
 # En local con go run
 docker compose up -d redis
 cd services/social-core
-JWT_SECRET=dev-secret-change-in-prod REDIS_URL=redis://localhost:6379 go run .
+JWT_SECRET=$(openssl rand -hex 32) REDIS_URL=redis://localhost:6379 go run .
 curl localhost:8082/healthz
 ```
 

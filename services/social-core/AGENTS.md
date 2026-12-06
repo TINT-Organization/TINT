@@ -129,7 +129,7 @@ Solo se aceptan tickets **HS256** emitidos por identity-api con la audiencia de 
 
 | Token | Quién | Verificación |
 | :--- | :--- | :--- |
-| HS256 (ticket `social` de identity-api; durante la transición también el guest token y el sync-ticket con la audiencia legada) | Host, cohost e invitado | Firma con `JWT_SECRET`, `iss` = `JWT_ISSUER`, `aud` (string o lista, RFC 7519) que contenga `JWT_AUDIENCE` (`tint:social` en Compose) o, solo si tiene valor, `JWT_LEGACY_AUDIENCE` (`tint:room` durante la transición de [ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)), `exp` obligatorio, `sub` y `jti` no vacíos, `room_id` = sala (si no, 403). |
+| HS256 (ticket `social` de identity-api; durante la transición también el guest token y el sync-ticket con la audiencia legada) | Host, cohost e invitado | Firma con `JWT_SECRET`, `iss` = `JWT_ISSUER`, `aud` (string o lista, RFC 7519) que contenga `JWT_AUDIENCE` (`tint:social`) o, solo si tiene valor, `JWT_LEGACY_AUDIENCE` (`tint:room` durante la transición de [ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)), `exp` obligatorio, `sub` y `jti` no vacíos, `room_id` = sala (si no, 403). |
 | Cualquier otro `alg` (RS256 de Firebase, `none`, HS512…) | — | `401` |
 
 **Handshake ([ADR 0014](../../docs/adr/0014-upgrade-y-cierre-4xxx-para-estados-terminales.md)):** los estados terminales hacen upgrade y cierran con un código `4xxx` (el `Origin` se comprueba antes, en el upgrade: fuera de `ALLOWED_ORIGINS` → 403):
@@ -175,9 +175,9 @@ Contrato: [docs/contrato-eventos-analitica.md](../../docs/contrato-eventos-anali
 | Variable | Por defecto | Uso |
 | :--- | :--- | :--- |
 | `SOCIAL_CORE_ADDR` | `:8082` | Dirección de escucha |
-| `JWT_SECRET` | — (**obligatoria**: sin ella no arranca) | Secreto HS256 compartido con identity-api |
+| `JWT_SECRET` | — (**obligatoria**) | Secreto HS256 compartido con identity-api. El servicio no arranca (sale con código ≠ 0 y registra el motivo, nunca el valor) si, recortado, está vacío, mide menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas); `VerifyGuest` también falla cerrado con un secreto así |
 | `JWT_ISSUER` | `tint-identity` | `iss` esperado en tokens HS256 |
-| `JWT_AUDIENCE` | `tint:room` | Audiencia propia de social-core en tokens HS256; Compose le da `tint:social` (ADR 0030) |
+| `JWT_AUDIENCE` | `tint:social` | Audiencia propia de social-core en tokens HS256 (ADR 0030); nunca `tint:room` por defecto. Definida pero vacía, el servicio no arranca |
 | `JWT_LEGACY_AUDIENCE` | vacía | Audiencia legada aceptada además de la propia durante la transición de ADR 0030 (`tint:room`). Vacía = desactivada: solo vale `JWT_AUDIENCE` |
 | `ALLOWED_ORIGINS` | `localhost:5173,127.0.0.1:5173` | Patrones de origen (host[:puerto]) aceptados en el handshake; en compose sale de `SOCIAL_ALLOWED_ORIGINS` |
 | `REDIS_URL` | — (vacía = memoria, una réplica) | Historial, Pub/Sub entre réplicas, revocación, encuestas, recap, moderación del chat, trivias y analítica |

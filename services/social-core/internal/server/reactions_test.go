@@ -14,7 +14,7 @@ import (
 )
 
 func TestSocialReactionBroadcast(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.LeaveGrace = 300 * time.Millisecond
 	deps.ReactionBuckets = reactions.NewBuckets()
@@ -67,7 +67,7 @@ func TestSocialReactionBroadcast(t *testing.T) {
 }
 
 func TestSocialReactionRateLimited(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.LeaveGrace = 300 * time.Millisecond
 	deps.ReactionLimit = reactions.NewLimiter()
@@ -103,7 +103,7 @@ func TestSocialReactionRateLimited(t *testing.T) {
 }
 
 func TestSocialReactionRateLimitedPerIP(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.LeaveGrace = 300 * time.Millisecond
 	deps.ReactionLimit = reactions.NewLimiter()
@@ -149,7 +149,7 @@ func TestSocialReactionRateLimitedPerIP(t *testing.T) {
 func exp0() time.Time { return time.Now().Add(time.Hour) }
 
 func TestSocialReactionInvalidEmoji(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.LeaveGrace = 300 * time.Millisecond
 	srv := httptest.NewServer(NewRouterWithDeps(deps))
@@ -174,7 +174,7 @@ func TestSocialReactionInvalidEmoji(t *testing.T) {
 }
 
 func TestSocialConcurrentReactionsNoOverwrite(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.LeaveGrace = 300 * time.Millisecond
 	deps.ReactionBuckets = reactions.NewBuckets()

@@ -93,7 +93,7 @@ func consumeOwnNotice(t *testing.T, c *websocket.Conn, userID string) {
 // Con N clientes en la sala y Pub/Sub cableado, 1 mensaje debe llegar
 // exactamente 1 vez a cada cliente (sin eco N+1).
 func TestSocialNoDuplicateWithPubSub(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	bus := newFakeBus()
 	deps := testDeps(secret)
 	deps.Publish = bus.publish
