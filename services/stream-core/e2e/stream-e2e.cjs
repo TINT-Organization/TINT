@@ -7,7 +7,7 @@
 // es la fuente de la pantalla: `getDisplayMedia` devuelve un canvas que dibuja `Date.now()` como un
 // código de bloques blanco/negro (y su complemento, para descartar lecturas corruptas) más un tono
 // como "audio del PC". El compositor, el simulcast, los dos WHIP, el DataChannel y el WHEP son los
-// de producción. identity-api lo reemplaza un stub HTTP (sala `live`, sync-ticket firmado).
+// de producción. identity-api lo reemplaza un stub HTTP (sala `live`, tickets por servicio firmados).
 //
 // Casos (§9 S1, HU-LIVE-02/03/05): S1 simulcast, TTFF, glass-to-glass, audio, relay y gracia.
 const puppeteer = require(process.env.PUPPETEER_PATH || '/home/mermaidcli/node_modules/puppeteer');
@@ -40,7 +40,7 @@ function sign(claims) {
     .digest();
   return `${head}.${body}.${b64url(sig)}`;
 }
-function token(nick, role = 'participant') {
+function token(nick, role = 'participant', aud = process.env.JWT_AUDIENCE || 'tint:stream') {
   const now = Math.floor(Date.now() / 1000);
   return sign({
     sub: `e2e-${nick.toLowerCase()}-${crypto.randomUUID().slice(0, 8)}`,
@@ -49,7 +49,7 @@ function token(nick, role = 'participant') {
     nick,
     jti: crypto.randomUUID(),
     iss: process.env.JWT_ISSUER || 'tint-identity',
-    aud: process.env.JWT_AUDIENCE || 'tint:stream',
+    aud,
     exp: now + 3600,
   });
 }
@@ -82,8 +82,12 @@ const stub = http.createServer((req, res) => {
     if ((m = /^\/api\/v1\/rooms\/([^/]+)$/.exec(path)) && req.method === 'GET')
       return send(200, { room: { id: m[1], kind: 'live', status: 'active', title: 'E2E en vivo' } });
     if (/^\/api\/v1\/rooms\/[^/]+\/invitations$/.test(path)) return send(200, { invitations: [] });
-    if (/^\/api\/v1\/rooms\/[^/]+\/sync-ticket$/.test(path) && req.method === 'POST')
-      return send(200, { token: hostTicket });
+    // Ticket por servicio (ADR 0030): la web pide uno con la audiencia de cada servicio.
+    if ((m = /^\/api\/v1\/rooms\/[^/]+\/tickets\/(sync|social|voice|stream|analytics)$/.exec(path)) && req.method === 'POST') {
+      const audience = m[1] === 'stream' ? process.env.JWT_AUDIENCE || 'tint:stream' : `tint:${m[1]}`;
+      const ticket = m[1] === 'stream' ? hostTicket : token('Host', 'host', audience);
+      return send(200, { token: ticket, audience, expires_at: new Date(Date.now() + 3600_000).toISOString() });
+    }
     return send(404, { error: 'NOT_FOUND' });
   });
 });

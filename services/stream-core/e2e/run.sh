@@ -15,7 +15,7 @@
 # --network host): Redis (:16390), stream-core de este árbol (:18086, UDP :18087, gracia
 # STREAM_HOST_GRACE_S=10), la web compilada contra ellos (:15173) y, si no hay uno en :3478, coturn.
 # identity-api lo reemplaza un stub HTTP dentro del script (:18081): responde a la web (sala `live`,
-# sync-ticket firmado con JWT_SECRET) y registra el `POST /api/v1/internal/rooms/{id}/disable` de
+# tickets por servicio firmados con JWT_SECRET) y registra el `POST /api/v1/internal/rooms/{id}/disable` de
 # stream-core. Al terminar borra todos los contenedores que levantó.
 set -euo pipefail
 
