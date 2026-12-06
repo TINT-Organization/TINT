@@ -13,6 +13,7 @@ import { env } from '../src/config/env.js';
 import { requireRoomGuest, requireRoomHostOrGuest } from '../src/middlewares/guestAuth.js';
 import { setRedisClient } from '../src/modules/tokens/revocation.js';
 import { issueGuestToken } from '../src/modules/auth/auth.service.js';
+import { logger } from '../src/logging.js';
 
 function mockRes() {
   const res: any = {};
@@ -32,6 +33,8 @@ async function run(token: string | undefined, roomId = 'room-1') {
 function setRevokedKeys(...jtis: string[]) {
   setRedisClient({
     exists: vi.fn(async (k: string) => (jtis.some((j) => k === `token:revoked:${j}`) ? 1 : 0)),
+    // Los rechazos publican access.denied (best-effort): nunca contra un Redis real.
+    xadd: vi.fn(async () => '1-0'),
   } as any);
 }
 
@@ -47,6 +50,7 @@ function sign(claims: Record<string, unknown>, opts: { secret?: string; issuer?:
 beforeEach(() => {
   vi.mocked(findByJti).mockReset();
   vi.mocked(findByJti).mockResolvedValue(null as any);
+  setRevokedKeys();
 });
 afterEach(() => setRedisClient(null));
 
@@ -70,6 +74,24 @@ describe('requireRoomGuest', () => {
     const claims = { room_id: 'room-1', role: 'participant', jti: 'x', sub: 's' };
     expect((await run(sign(claims, { secret: 'otro-secreto' }))).res.status).toHaveBeenCalledWith(401);
     expect((await run(sign(claims, { issuer: 'otro' }))).res.status).toHaveBeenCalledWith(401);
+  });
+
+  it('401 si el guest token no lleva exp numérico (escenario 4)', async () => {
+    setRevokedKeys();
+    const claims = { room_id: 'room-1', role: 'participant', jti: 'x', sub: 's' };
+    const opts = { algorithm: 'HS256' as const, issuer: env.JWT_ISSUER, audience: env.JWT_AUDIENCE };
+    const withoutExp = jwt.sign(claims, env.JWT_SECRET, opts);
+    // Payload en texto: jsonwebtoken no valida los claims y deja pasar un exp de texto.
+    const stringExp = jwt.sign(
+      JSON.stringify({ ...claims, exp: '9999999999', iss: env.JWT_ISSUER, aud: env.JWT_AUDIENCE }),
+      env.JWT_SECRET,
+      { algorithm: 'HS256' },
+    );
+    for (const token of [withoutExp, stringExp]) {
+      const { res, next } = await run(token);
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(next).not.toHaveBeenCalled();
+    }
   });
 
   it('401 si el token no es de participante o le falta jti', async () => {
@@ -171,5 +193,90 @@ describe('requireRoomGuest', () => {
     const { res, next } = await run(token);
     expect(res.status).toHaveBeenCalledWith(503);
     expect(next).not.toHaveBeenCalled();
+  });
+});
+
+// Escenario 4: cada rechazo deja rastro (log warn + access.denied sin actor), nunca con el token.
+describe('requireRoomGuest · registra y audita los rechazos', () => {
+  const ROOM = '11111111-2222-4333-8444-555555555555';
+  let xadd: ReturnType<typeof vi.fn>;
+  let warn: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    xadd = vi.fn(async () => '1-0');
+    warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => warn.mockRestore());
+
+  function useRedis(revoked: string[] = []) {
+    setRedisClient({
+      exists: vi.fn(async (k: string) => (revoked.some((j) => k === `token:revoked:${j}`) ? 1 : 0)),
+      xadd,
+    } as any);
+  }
+
+  async function expectDenied(token: string | undefined, reason: string) {
+    const req: any = {
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+      params: { id: ROOM },
+      originalUrl: `/api/v1/rooms/${ROOM}/playback?x=1`,
+    };
+    const res = mockRes();
+    await requireRoomGuest(req, res, vi.fn());
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const fields = warn.mock.calls[0][1] as Record<string, unknown>;
+    expect(fields).toMatchObject({ reason, expected_audience: env.JWT_AUDIENCE, route: `/api/v1/rooms/${ROOM}/playback` });
+    if (token) expect(JSON.stringify(warn.mock.calls)).not.toContain(token);
+    await Promise.resolve();
+    expect(xadd).toHaveBeenCalledTimes(1);
+    const args = (xadd.mock.calls[0] as unknown as string[]).slice(5);
+    const audit = Object.fromEntries(args.flatMap((_, i) => (i % 2 === 0 ? [[args[i], args[i + 1]]] : [])));
+    expect(audit).toMatchObject({ action: 'access.denied', outcome: 'denied', room_id: ROOM });
+    expect(audit.actor_id).toBeUndefined();
+  }
+
+  const claims = { room_id: ROOM, role: 'participant', jti: 'jti-x', sub: 'guest:x' };
+
+  it('missing_token', async () => {
+    useRedis();
+    await expectDenied(undefined, 'missing_token');
+  });
+
+  it('bad_signature', async () => {
+    useRedis();
+    await expectDenied(sign(claims, { secret: 'otro-secreto-xxxxxxxxxxxxxxxxxxxxxxxxxx' }), 'bad_signature');
+  });
+
+  it('wrong_issuer', async () => {
+    useRedis();
+    await expectDenied(sign(claims, { issuer: 'otro' }), 'wrong_issuer');
+  });
+
+  it('wrong_audience (un ticket de servicio no sirve contra identity-api)', async () => {
+    useRedis();
+    const ticket = jwt.sign(claims, env.JWT_SECRET, { algorithm: 'HS256', issuer: env.JWT_ISSUER, audience: 'tint:sync', expiresIn: 60 });
+    await expectDenied(ticket, 'wrong_audience');
+  });
+
+  it('missing_exp', async () => {
+    useRedis();
+    const token = jwt.sign(claims, env.JWT_SECRET, { algorithm: 'HS256', issuer: env.JWT_ISSUER, audience: env.JWT_AUDIENCE });
+    await expectDenied(token, 'missing_exp');
+  });
+
+  it('wrong_role', async () => {
+    useRedis();
+    await expectDenied(sign({ ...claims, role: 'host' }), 'wrong_role');
+  });
+
+  it('missing_claims', async () => {
+    useRedis();
+    await expectDenied(sign({ role: 'participant', sub: 'guest:x', room_id: ROOM }), 'missing_claims');
+  });
+
+  it('revoked (Redis o guest_sessions)', async () => {
+    useRedis(['jti-x']);
+    await expectDenied(sign(claims), 'revoked');
   });
 });
