@@ -54,8 +54,9 @@ sequenceDiagram
     actor H as Host (ya en la voz)
 
     A->>W: pulsa "Join voice" (getUserMedia)
-    W->>VC: WS /ws/voice?room_id&token=guest token
-    VC->>VC: verifica HS256, iss, aud, exp, room_id
+    Note over W: POST /api/v1/rooms/:id/tickets/voice (guest token)<br/>→ ticket aud tint:voice (identity-api)
+    W->>VC: WS /ws/voice?room_id&token=ticket voice
+    VC->>VC: verifica HS256, iss, aud = tint:voice, exp, room_id
     VC->>R: EXISTS token:revoked:{jti}
     alt revocado (retirada o bloqueada)
         VC-->>W: upgrade y cierre 4001
@@ -146,7 +147,7 @@ sequenceDiagram
 | :--- | :--- |
 | `src/lib/voiceProtocol.ts` | Tipos del protocolo, `parseVoiceMessage` defensivo, `buildSignal`/`buildSelfMute`/`buildHostMute`/`buildLeave`, textos de errores y cierres. `VITE_VOICE_WS_URL` (por defecto `ws://localhost:8085/ws/voice`, declarada en `src/voice-env.d.ts`). |
 | `src/lib/voiceMesh.ts` | Una `RTCPeerConnection` por peer. Quien llega ofrece; *perfect negotiation* (cede el de `peer_id` menor) para renegociar; `setSending` con `replaceTrack`; ICE restart en `failed`/`disconnected`; `energySamples()` para quién habla. |
-| `src/hooks/useVoiceChannel.ts` | Pide el micrófono al pulsar, abre `/ws/voice` (host: sync-ticket nuevo en cada intento; invitado: `tint_guest_token`), arma la malla, aplica `peer_muted` (propio: corta la pista) y reconecta con espera exponencial salvo `4001`/`4008`/`4003` de invitado. El silencio propio se repite tras reconectar. |
+| `src/hooks/useVoiceChannel.ts` | Pide el micrófono al pulsar, abre `/ws/voice` (host e invitado: ticket `voice` nuevo de `POST /rooms/:id/tickets/voice` en cada intento; el invitado lo pide con `tint_guest_token`), arma la malla, aplica `peer_muted` (propio: corta la pista) y reconecta con espera exponencial salvo `4001`/`4008`/`4003` de invitado. El silencio propio se repite tras reconectar. |
 | `src/lib/speaking.ts` · `src/hooks/useSpeaking.ts` | Nivel RMS (propio) y nivel por energía (`getStats`, los demás); histéresis 0,06/0,03 y retención 400 ms. |
 | `src/components/voice/VoicePanel.tsx` · `VoiceSection.tsx` | Tarjeta "Voz" bajo el reproductor en `WatchRoom`: "Unirse a la voz", micrófono (`aria-pressed`), "Salir de la voz", lista con anillo de quien habla, icono de silenciado, "Silenciar"/"Permitir hablar" para host/cohost y un `<audio>` por peer (mudo si el host lo silenció). |
 

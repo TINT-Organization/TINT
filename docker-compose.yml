@@ -371,9 +371,6 @@ services:
       JWT_ISSUER: ${JWT_ISSUER:-tint-identity}
       # ADR 0030: audiencia propia; rechaza tickets emitidos para otro servicio.
       JWT_AUDIENCE: tint:analytics
-      # ADR 0030 (transición): audiencia legada aceptada hasta que web y Android pidan tickets por
-      # servicio. La vacía el PR que cierra la transición.
-      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-}
       ANALYTICS_PORT: ${ANALYTICS_PORT:-8084}
       # Orígenes (con esquema) que pueden llamar a la API desde el navegador.
       ANALYTICS_ALLOWED_ORIGINS: ${ANALYTICS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
@@ -448,10 +445,6 @@ services:
       JWT_ISSUER: ${JWT_ISSUER:-tint-identity}
       # ADR 0030: audiencia propia; rechaza tickets emitidos para otro servicio.
       JWT_AUDIENCE: tint:social
-      # ADR 0030 (transición): audiencia legada aceptada hasta que web y Android pidan tickets por
-      # servicio. La vacía el PR que cierra la transición.
-      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-}
-      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-tint-login}
       # Orígenes (host[:puerto]) que pueden abrir /ws/social.
       ALLOWED_ORIGINS: ${SOCIAL_ALLOWED_ORIGINS:-localhost:5173,127.0.0.1:5173,localhost}
       SOCIAL_REACTION_LIMIT: ${SOCIAL_REACTION_LIMIT:-5}
@@ -500,9 +493,6 @@ services:
       JWT_ISSUER: ${JWT_ISSUER:-tint-identity}
       # ADR 0030: audiencia propia; rechaza tickets emitidos para otro servicio.
       JWT_AUDIENCE: tint:sync
-      # ADR 0030 (transición): audiencia legada aceptada hasta que web y Android pidan tickets por
-      # servicio. La vacía el PR que cierra la transición.
-      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-}
       ALLOWED_ORIGINS: ${SYNC_ALLOWED_ORIGINS:-localhost:5173,127.0.0.1:5173,localhost}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
@@ -572,9 +562,6 @@ services:
       JWT_ISSUER: ${JWT_ISSUER:-tint-identity}
       # ADR 0030: audiencia propia; rechaza tickets emitidos para otro servicio.
       JWT_AUDIENCE: tint:api
-      # ADR 0030 (transición): audiencia legada aceptada hasta que web y Android pidan tickets por
-      # servicio. La vacía el PR que cierra la transición.
-      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-}
       SERVICE_TICKET_TTL_SECONDS: ${SERVICE_TICKET_TTL_SECONDS:-600}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-tint-login}
       # Solo desarrollo (ADR 0024): acepta los ID tokens sin firma del emulador. Vacío = Firebase real.
@@ -617,9 +604,6 @@ services:
       JWT_ISSUER: ${JWT_ISSUER:-tint-identity}
       # ADR 0030: audiencia propia; rechaza tickets emitidos para otro servicio.
       JWT_AUDIENCE: tint:voice
-      # ADR 0030 (transición): audiencia legada aceptada hasta que web y Android pidan tickets por
-      # servicio. La vacía el PR que cierra la transición.
-      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-}
       ALLOWED_ORIGINS: ${VOICE_ALLOWED_ORIGINS:-localhost:5173,127.0.0.1:5173,localhost}
       VOICE_MAX_MEMBERS: ${VOICE_MAX_MEMBERS:-8}
       STUN_URLS: ${STUN_URLS:-stun:localhost:3478}
@@ -732,9 +716,6 @@ services:
       JWT_ISSUER: ${JWT_ISSUER:-tint-identity}
       # ADR 0030: audiencia propia; rechaza tickets emitidos para otro servicio.
       JWT_AUDIENCE: tint:stream
-      # ADR 0030 (transición): audiencia legada aceptada hasta que web y Android pidan tickets por
-      # servicio. La vacía el PR que cierra la transición.
-      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-}
       ALLOWED_ORIGINS: ${STREAM_ALLOWED_ORIGINS:-localhost:5173,127.0.0.1:5173,localhost}
       IDENTITY_API_URL: http://identity-api:8081
       INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}

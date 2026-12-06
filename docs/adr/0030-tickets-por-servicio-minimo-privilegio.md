@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 | :--- | :--- |
-| **Estado** | Propuesta |
+| **Estado** | Aceptada (implementada; transición cerrada el 2026-12-06) |
 | **Fecha** | 2026-11-23 |
 | **Dominios afectados** | `services/identity-api`, `services/sync-core`, `services/social-core`, `services/voice-core`, `services/stream-core`, `services/analytics`, `apps/web`, `apps/android`, infra (`docker-compose.yml`, `.env.example`) |
 
@@ -69,6 +69,23 @@ flowchart LR
 - **AC4:** retirar a un invitado revoca sus tickets ya emitidos (cierre `4001` en el canal abierto).
 - **AC5:** con `JWT_LEGACY_AUDIENCE` vacía, un token `tint:room` se rechaza en todos los servicios.
 - **AC6:** el p95 de emitir un ticket y el p95 de `ws_connecting` no suben más de 10 % frente a la línea base (`ws_connecting` p95 135 ms).
+
+## Implementación
+La transición terminó: no queda audiencia compartida. Lo hecho, por dominio:
+
+- **identity-api:** `POST /api/v1/rooms/:id/tickets/:service` con `SERVICE_TICKET_TTL_SECONDS`; el guest token lleva siempre `aud tint:api`. Se retiraron `POST /rooms/:id/sync-ticket`, `POST /rooms/:id/analytics-ticket`, `JWT_LEGACY_AUDIENCE` y `SYNC_TICKET_TTL_SECONDS`. `auth/check` normaliza la ruta (decodifica `%xx`, minúsculas, `//`, `..`) antes de elegir la audiencia y responde `401` sin `X-Forwarded-Uri`; exige `exp`, acota las vidas (tickets ≤ 3600 s, guest token ≤ 24 h) y anota en `audit:events` los tokens rechazados (no los ausentes o mal formados, que son anónimos).
+- **sync-core, social-core, voice-core, stream-core, analytics:** cada uno acepta solo su `JWT_AUDIENCE`, rechaza un `aud` en lista de varios elementos, no arranca con un `JWT_SECRET` débil y registra cada token rechazado (`warn`, motivo y ruta, nunca el token). analytics comprueba `aud` antes que `exp`. social-core dejó de aceptar ID tokens de Firebase (sin `FIREBASE_PROJECT_ID`).
+- **web y Android:** piden el ticket de cada canal a `/tickets/:service` en cada (re)conexión; el invitado ya no abre canales con su guest token.
+- **infra:** Compose fija `JWT_AUDIENCE` literal por servicio y ya no pasa `JWT_LEGACY_AUDIENCE` (ni `.env.example` la define); `env-check` rechaza `JWT_SECRET`, `TURN_SECRET` e `INTERNAL_API_SECRET` vacíos, de menos de 32 bytes o de ejemplo, y `make env-sync` los genera. `bench/k6` usa `/tickets/sync`.
+
+| AC | Cómo se verifica |
+| :--- | :--- |
+| AC1 | Pruebas de audiencia cruzada y caducada en cada verificador: `services/sync-core/internal/auth/auth_test.go` y `internal/ws/handler_test.go`, `services/social-core/internal/auth/auth_test.go` y `internal/server/audience_test.go`, `services/voice-core/tests/token_verifier_test.cpp` y `handshake_test.cpp`, `services/stream-core/tests/token_verifier_test.cpp` y `request_decision_test.cpp`, `services/analytics/tests/test_api.py`, `services/identity-api/tests/audiences.test.ts` |
+| AC2 | `services/identity-api/tests/centralAuth.test.ts` (audiencia por ruta, ruta normalizada, sin `X-Forwarded-Uri` → `401`) |
+| AC3 | `services/identity-api/tests/tickets.routes.test.ts` (invitado pidiendo `analytics` o de otra sala → `403`) |
+| AC4 | `tickets.routes.test.ts` (el ticket del invitado hereda el `jti`) y las pruebas de `REVOKED` → `4001` de sync-core, social-core y voice-core |
+| AC5 | `gateway/tests/test_service_audiences.py` (ningún verificador recibe `JWT_LEGACY_AUDIENCE`, audiencia propia por servicio) y las pruebas de cada verificador que rechazan `tint:room`; secretos: `gateway/tests/test_secret_quality.py`, `test_secrets.py` y `test_env_sync.py`, más `services/identity-api/tests/env.test.ts` y los `config` de cada servicio |
+| AC6 | Corrida de `bench/` (k6 con `/tickets/sync`) frente a la línea base de [evidencia-linea-base.md](../evidencia-linea-base.md) |
 
 ## Alternativas consideradas
 | Alternativa | Por qué no |

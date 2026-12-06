@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 | :--- | :--- |
-| **Estado** | Propuesta |
+| **Estado** | Aceptada (2026-12-06) |
 | **Fecha** | 2026-11-23 |
 | **Dominios afectados** | Infraestructura / CI (`gateway/`, `docker-compose.yml`, `bench/`, `.github/workflows/ci-pipeline.yml`) |
 

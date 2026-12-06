@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 | :--- | :--- |
-| **Estado** | Propuesta (pendiente de los spikes S1–S5 de [dominio-transmision §9](../dominio-transmision.md#9-fase-0-spikes)) |
+| **Estado** | Aceptada (2026-12-06): stream-core está implementado y en CI (ASan, TSan, carga con 50 viewers). Pendientes de [dominio-transmision §9](../dominio-transmision.md#9-fase-0-spikes): Firefox en S1 y la matriz de audio del PC (S5) |
 | **Fecha** | 2026-11-01 |
 | **Dominios afectados** | `services/stream-core` (nuevo), infra (`docker-compose.yml`, `gateway/Caddyfile`, CI, `Makefile`), `apps/web` |
 

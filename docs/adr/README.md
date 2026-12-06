@@ -25,21 +25,21 @@ Cada ADR de esta carpeta se escribió a partir de evidencia del repositorio (có
 | [0015](0015-voice-core-en-cpp-con-webrtc-p2p.md) | Canal de Voz en un servicio C++ con WebRTC P2P | Aceptada | 2026-10-30 | voice-core, infra, web |
 | [0016](0016-ranking-de-trivia-persistente-y-desempate.md) | Ranking de trivia persistente y desempate por tiempo acumulado | Aceptada | 2026-10-31 | social-core, web |
 | [0017](0017-despliegue-orientado-a-contenedores.md) | Despliegue orientado a contenedores y aprovisionamiento de MongoDB | Aceptada | 2026-11-01 | Infraestructura, identity-api |
-| [0018](0018-stream-core-sfu-cpp-con-libdatachannel.md) | Transmisión en vivo con un SFU propio en C++ sobre libdatachannel | Propuesta | 2026-11-01 | stream-core, infra, web |
+| [0018](0018-stream-core-sfu-cpp-con-libdatachannel.md) | Transmisión en vivo con un SFU propio en C++ sobre libdatachannel | Aceptada | 2026-11-01 | stream-core, infra, web |
 | [0019](0019-salas-live-y-cierre-room-closed.md) | Salas `live` y cierre de sala `ROOM_CLOSED` en todos los servicios | Aceptada | 2026-11-01 | identity-api, stream-core, sync-core, social-core, voice-core, web |
 | [0020](0020-entrada-unica-https-y-topologia-produccion.md) | Entrada única HTTPS y topología de producción Compose | Aceptada | 2026-11-02 | Infraestructura, web |
 | [0021](0021-observabilidad-salud-y-logs.md) | Salud y logs uniformes para operar los contenedores | Aceptada | 2026-11-02 | Todos los servicios, web, infraestructura |
 | [0022](0022-secretos-por-variables-de-entorno.md) | Secretos exclusivamente por variables de entorno | Aceptada | 2026-11-02 | Infraestructura, CI/CD, todos |
 | [0023](0023-instrucciones-de-ejecucion-del-prototipo.md) | Instrucciones de ejecución del prototipo y guía de revisión (OPS-06) | Aceptada | 2026-11-02 | Infraestructura, CI/CD, README |
 | [0024](0024-login-local-con-firebase-auth-emulator.md) | Login local del host con el Firebase Auth Emulator | Aceptada | 2026-11-02 | Infraestructura, identity-api, web |
-| [0025](0025-metadatos-del-chat-en-mongodb.md) | Metadatos del chat en MongoDB, sin el texto (SOC-07, DAT-02) | Propuesta | 2026-11-02 | social-core, Infraestructura |
+| [0025](0025-metadatos-del-chat-en-mongodb.md) | Metadatos del chat en MongoDB, sin el texto (SOC-07, DAT-02) | Aceptada | 2026-11-02 | social-core, Infraestructura |
 | [0026](0026-app-android-nativa-kotlin.md) | App Android nativa en Kotlin | Aceptada | 2026-10-31 | android (nuevo), infra |
 | [0027](0027-segmentacion-de-red-por-capas.md) | Segmentación de red: una red de Compose por capa | Aceptada | 2026-11-23 | Infraestructura |
-| [0028](0028-limites-y-cabeceras-de-seguridad-en-el-gateway.md) | Límites de tasa y de tamaño y cabeceras de seguridad en el gateway (Prototipo 3, escenario 2) | Propuesta | 2026-11-23 | Infraestructura |
-| [0029](0029-hsts-y-canal-seguro-en-el-gateway.md) | HSTS en el gateway para cerrar el canal seguro (Escenario 1) | Propuesta | 2026-11-23 | Infraestructura, CI |
-| [0030](0030-tickets-por-servicio-minimo-privilegio.md) | Un ticket por servicio: audiencia propia y mínimo privilegio (Escenario 4) | Propuesta | 2026-11-23 | identity-api, sync, social, voice, stream, analytics, web, Android, infra |
-| [0031](0031-nginx-en-el-borde-y-caddy-como-router.md) | nginx en el borde y Caddy como router interno | Propuesta | 2026-11-23 | Infraestructura, CI |
-| [0032](0032-resiliencia-replicas-y-salud.md) | Resiliencia: réplicas de identity-api, salud y conmutación por error | Propuesta | 2026-11-23 | Infraestructura |
+| [0028](0028-limites-y-cabeceras-de-seguridad-en-el-gateway.md) | Límites de tasa y de tamaño y cabeceras de seguridad en el gateway (Prototipo 3, escenario 2) | Aceptada | 2026-11-23 | Infraestructura |
+| [0029](0029-hsts-y-canal-seguro-en-el-gateway.md) | HSTS en el gateway para cerrar el canal seguro (Escenario 1) | Aceptada | 2026-11-23 | Infraestructura, CI |
+| [0030](0030-tickets-por-servicio-minimo-privilegio.md) | Un ticket por servicio: audiencia propia y mínimo privilegio (Escenario 4) | Aceptada | 2026-11-23 | identity-api, sync, social, voice, stream, analytics, web, Android, infra |
+| [0031](0031-nginx-en-el-borde-y-caddy-como-router.md) | nginx en el borde y Caddy como router interno | Aceptada | 2026-11-23 | Infraestructura, CI |
+| [0032](0032-resiliencia-replicas-y-salud.md) | Resiliencia: réplicas de identity-api, salud y conmutación por error | Aceptada | 2026-11-23 | Infraestructura |
 
 ```mermaid
 flowchart LR
@@ -78,6 +78,14 @@ flowchart LR
     A29 --> A31["0031 nginx en el borde, Caddy router"]
     A31 --> A32["0032 réplicas, salud y failover"]
 ```
+
+## Números reservados
+
+Los números **0033–0039** quedan reservados para las decisiones del Prototipo 4. No se usan para otra cosa: quien tome uno lo anota aquí (número, tema y rama) antes de abrir el PR, así dos PRs en paralelo no chocan con el mismo número.
+
+| Número | Tema | Rama |
+| :--- | :--- | :--- |
+| 0033–0039 | Reservados para el Prototipo 4 | — |
 
 ## Formato
 
