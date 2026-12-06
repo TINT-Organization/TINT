@@ -73,8 +73,6 @@ class Ctx:
         self.local = getattr(args, "local", False)
         self.http_port = getattr(args, "http_port", 8880)
         self.project = safe_arg(getattr(args, "project", "") or LOCAL_PROJECT, "project")
-        services = getattr(args, "services", "") or LOCAL_SERVICES
-        self.services = "" if services == "all" else services
         src = getattr(args, "src", "")
         if src:
             self.src = Path(src).resolve()
@@ -82,6 +80,10 @@ class Ctx:
             self.src = SOURCES / self.image_tag  # árbol del commit fijado con `prepare --local --commit`
         else:
             self.src = ROOT
+        compose_file = self.src / "docker-compose.yml"
+        default = local_services(compose_file.read_text(encoding="utf-8")) if compose_file.exists() else LOCAL_SERVICES
+        services = getattr(args, "services", "") or default
+        self.services = "" if services == "all" else services
 
     @property
     def base(self) -> str:
@@ -171,6 +173,14 @@ SOURCES = RESULTS / "_src"
 LOCAL_PROJECT = "tintlab6"
 # Lo mínimo para la feature medida (web, gateway, identity-api, PostgreSQL, Redis y MinIO): cabe en un portátil.
 LOCAL_SERVICES = "gateway web identity-api postgres redis minio minio-init firebase-auth-emulator"
+# Desde ADR 0031 nginx (reverse-proxy) es la única entrada que publica el puerto HTTPS del banco.
+EDGE_SERVICE = "reverse-proxy"
+
+
+def local_services(compose_text: str) -> str:
+    """Servicios del stack reducido: LOCAL_SERVICES más la entrada de borde si el commit medido la tiene."""
+    extra = [EDGE_SERVICE] if EDGE_SERVICE in compose_services(compose_text) else []
+    return " ".join([*LOCAL_SERVICES.split(), *extra])
 LOCAL_OVERRIDE = ".bench/compose.bench.yml"
 
 

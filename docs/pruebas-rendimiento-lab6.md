@@ -57,7 +57,7 @@ python3 bench/summarize.py --lab6 bench/results/lab6         # tablas, knee y be
 
 `--smoke` hace una verificación corta: niveles 1 y 5 con mesetas de 10 s.
 
-**En una sola máquina** (`--local`), sin SSH: levanta solo lo que usa la feature medida (gateway, web, identity-api, PostgreSQL, Redis, MinIO y el emulador) en un proyecto de Compose aparte, `tintlab6`, con volúmenes propios; `down -v` no toca los datos del stack de desarrollo. Necesita las imágenes `tint-monorepo-{web,identity-api,firebase-auth-emulator}:latest` (por ejemplo, `docker tag tint-identity-api:latest tint-monorepo-identity-api:latest` después de `make up`). Si `k6` no está instalado, usa la imagen `grafana/k6:2.4.0` con red del host.
+**En una sola máquina** (`--local`), sin SSH: levanta solo lo que usa la feature medida (nginx `reverse-proxy` si el commit lo tiene, gateway, web, identity-api, PostgreSQL, Redis, MinIO y el emulador) en un proyecto de Compose aparte, `tintlab6`, con volúmenes propios; `down -v` no toca los datos del stack de desarrollo. Necesita las imágenes `tint-monorepo-{web,identity-api,firebase-auth-emulator}:latest` (por ejemplo, `docker tag tint-identity-api:latest tint-monorepo-identity-api:latest` después de `make up`). Si `k6` no está instalado, usa la imagen `grafana/k6:2.4.0` con red del host.
 
 ```bash
 python3 bench/run.py --local --ip 127.0.0.1 lab6 --label lab6-local

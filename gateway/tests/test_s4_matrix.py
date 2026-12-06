@@ -194,6 +194,16 @@ class LocalEnvTests(unittest.TestCase):
         self.assertEqual(len(set(generated.values())), 3, "cada secreto es distinto")
         self.assertNotEqual(generated, run.bench_secrets(), "cada banco genera los suyos")
 
+    def test_local_services_include_the_edge_when_the_commit_has_it(self):
+        # Desde ADR 0031 solo nginx (reverse-proxy) publica el puerto HTTPS: sin él, el Lab 6 local
+        # no alcanza /api/v1/healthz y el banco nunca queda sano. Un commit anterior a nginx no lo tiene.
+        with_edge = "services:\n  reverse-proxy:\n    image: x\n  gateway:\n    image: y\n"
+        without_edge = "services:\n  gateway:\n    image: y\n"
+        self.assertIn("reverse-proxy", run.local_services(with_edge).split())
+        self.assertNotIn("reverse-proxy", run.local_services(without_edge).split())
+        for name in ("gateway", "web", "identity-api", "postgres", "redis"):
+            self.assertIn(name, run.local_services(without_edge).split())
+
 
 if __name__ == "__main__":
     unittest.main()
