@@ -49,7 +49,10 @@ func TestSocialHandshakeAudiencePerService(t *testing.T) {
 		want int
 	}{
 		{"propia", strict, audTicket(t, secret, "participant", "tint:social", future), 101},
-		{"propia en lista", strict, audTicket(t, secret, "host", []string{"tint:sync", "tint:social"}, future), 101},
+		{"propia en lista de uno", strict, audTicket(t, secret, "host", []string{"tint:social"}, future), 101},
+		// ADR 0030: nada de tickets con varias audiencias, ni con la propia.
+		{"propia en lista de varias", strict, audTicket(t, secret, "host", []string{"tint:sync", "tint:social"}, future), http.StatusUnauthorized},
+		{"rol desconocido", strict, audTicket(t, secret, "admin", "tint:social", future), http.StatusUnauthorized},
 		{"ticket de sync-core", transition, audTicket(t, secret, "host", "tint:sync", future), http.StatusUnauthorized},
 		{"ticket de voice-core", transition, audTicket(t, secret, "participant", "tint:voice", future), http.StatusUnauthorized},
 		{"ticket de analytics", transition, audTicket(t, secret, "host", "tint:analytics", future), http.StatusUnauthorized},
