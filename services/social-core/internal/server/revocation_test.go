@@ -32,9 +32,9 @@ func waitSubscribed(t *testing.T, mr *miniredis.Miniredis, channel string) {
 // Redis cae) y cierre 4001 de los sockets vivos al llegar REVOKED por
 // room:{id}:sync, igual que sync-core.
 func TestSocialRevokedGuest(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
-	env := map[string]string{"REDIS_URL": "redis://" + mr.Addr(), "JWT_SECRET": secret, "FIREBASE_PROJECT_ID": "tint-login"}
+	env := map[string]string{"REDIS_URL": "redis://" + mr.Addr(), "JWT_SECRET": secret}
 	deps := DefaultDeps(func(k string) string { return env[k] })
 	srv := httptest.NewServer(NewRouterWithDeps(deps))
 	defer srv.Close()
@@ -89,7 +89,7 @@ func TestSocialRevokedGuest(t *testing.T) {
 }
 
 func TestRevokeLocalIgnoresUnknown(t *testing.T) {
-	d := testDeps("s")
+	d := testDeps(testSecret)
 	d.revokeLocal("sin-sala", "jti") // sin conexiones: no hace nada
 	d.revokeLocal("r1", "")          // jti vacío: no hace nada
 }

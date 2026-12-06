@@ -8,40 +8,25 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"nhooyr.io/websocket"
 
-	"github.com/HanamDavid/tint-monorepo/services/social-core/internal/auth"
+	"github.com/alicebob/miniredis/v2"
 )
-
-var (
-	hostKeyOnce sync.Once
-	hostKey     *rsa.PrivateKey
-)
-
-func testHostKey(t *testing.T) *rsa.PrivateKey {
-	t.Helper()
-	hostKeyOnce.Do(func() {
-		k, err := rsa.GenerateKey(rand.Reader, 2048)
-		if err != nil {
-			panic(err)
-		}
-		hostKey = k
-	})
-	return hostKey
-}
 
 func b64JSON(v any) string {
 	raw, _ := json.Marshal(v)
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-func hostToken(t *testing.T, key *rsa.PrivateKey, sub, name string) string {
+// firebaseIDToken firma con RS256 un token con la forma de un ID token de
+// Firebase (iss securetoken, aud = proyecto). La firma es válida para key.
+func firebaseIDToken(t *testing.T, key *rsa.PrivateKey, sub, name string) string {
 	t.Helper()
 	now := time.Now()
 	signing := b64JSON(map[string]string{"alg": "RS256", "kid": "k1", "typ": "JWT"}) + "." + b64JSON(map[string]any{
@@ -74,55 +59,54 @@ func dialStatus(t *testing.T, url, token string) int {
 	return resp.StatusCode
 }
 
-// Reproduce el ataque confirmado en vivo: un token Firebase con firma
-// inventada abría /ws/social y chateaba como "Host Falso".
-func TestSocialRejectsForgedHostToken(t *testing.T) {
-	deps := testDeps("s3cr3t")
-	deps.HostKeys = auth.StaticKeys{"k1": &testHostKey(t).PublicKey}
-	srv := httptest.NewServer(NewRouterWithDeps(deps))
-	defer srv.Close()
-	url := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws/social?room_id=r1"
+// ADR 0030: solo identity-api verifica ID tokens de Firebase. social-core
+// solo acepta tickets HS256 tint:social; un RS256 (aunque su firma sea
+// válida) o cualquier otro alg es un 401, en el WebSocket y en REST.
+func TestSocialRejectsFirebaseIDTokens(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mr := miniredis.RunT(t)
+	base, _ := closedReplica(t, mr, testSecret)
+	url := wsSocialURL(base, "r1")
 
 	now := time.Now()
-	header := b64JSON(map[string]string{"alg": "RS256", "kid": "k1", "typ": "JWT"})
 	payload := b64JSON(map[string]any{
 		"sub": "victima", "name": "Host Falso", "aud": "tint-login",
 		"iss": "https://securetoken.google.com/tint-login",
 		"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
 	})
-	forged := header + "." + payload + ".firma-falsa"
-	if got := dialStatus(t, url, forged); got != 401 {
-		t.Fatalf("host token falsificado: status = %d, want 401", got)
+	tokens := map[string]string{
+		"RS256 bien firmado": firebaseIDToken(t, key, "uid-1", "Ana"),
+		"RS256 falsificado":  b64JSON(map[string]string{"alg": "RS256", "kid": "k1", "typ": "JWT"}) + "." + payload + ".firma-falsa",
+		"HS256 sin firma":    b64JSON(map[string]string{"alg": "HS256", "typ": "JWT"}) + "." + payload + ".firma-falsa",
+		"alg none":           b64JSON(map[string]string{"alg": "none", "typ": "JWT"}) + "." + payload + ".",
 	}
-	// El mismo payload con header HS256 (firma inválida) tampoco cae al camino de host.
-	hs := b64JSON(map[string]string{"alg": "HS256", "typ": "JWT"}) + "." + payload + ".firma-falsa"
-	if got := dialStatus(t, url, hs); got != 401 {
-		t.Fatalf("HS256 inválido: status = %d, want 401", got)
+	for name, tok := range tokens {
+		t.Run(name, func(t *testing.T) {
+			if got := dialStatus(t, url, tok); got != http.StatusUnauthorized {
+				t.Errorf("WebSocket: status = %d, want 401", got)
+			}
+			if status, body := getChat(t, base, "r1", tok); status != http.StatusUnauthorized || errorCode(t, body) != "UNAUTHORIZED" {
+				t.Errorf("REST: %d %s, want 401 UNAUTHORIZED", status, body)
+			}
+		})
 	}
 }
 
-func TestSocialAcceptsVerifiedHostToken(t *testing.T) {
-	deps := testDeps("s3cr3t")
-	deps.HostKeys = auth.StaticKeys{"k1": &testHostKey(t).PublicKey}
+// El host entra con su ticket HS256 tint:social (role host) y modera.
+func TestSocialHostJoinsWithServiceTicket(t *testing.T) {
+	deps := testDeps(testSecret)
 	srv := httptest.NewServer(NewRouterWithDeps(deps))
 	defer srv.Close()
 	url := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws/social?room_id=r1"
-	c := dial(t, url, hostToken(t, testHostKey(t), "uid-1", "Ana"))
+	c := dial(t, url, roleTicket(t, testSecret, "host-1", "Ana", "host", "r1"))
 	defer c.Close(websocket.StatusNormalClosure, "")
-	_ = readJSON(t, c) // history
+	if m := readJSON(t, c); m["type"] != "history" {
+		t.Fatalf("host join = %v, want history", m)
+	}
 	if m := readJSON(t, c); m["type"] != "notice" || m["nick"] != "Ana" {
 		t.Fatalf("aviso = %v, want joined de Ana", m)
-	}
-}
-
-func TestSocialHostRejectedWithoutProjectID(t *testing.T) {
-	deps := testDeps("s3cr3t")
-	deps.FirebaseProjectID = ""
-	deps.HostKeys = auth.StaticKeys{"k1": &testHostKey(t).PublicKey}
-	srv := httptest.NewServer(NewRouterWithDeps(deps))
-	defer srv.Close()
-	url := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws/social?room_id=r1"
-	if got := dialStatus(t, url, hostToken(t, testHostKey(t), "uid-1", "Ana")); got != 401 {
-		t.Fatalf("sin FIREBASE_PROJECT_ID: status = %d, want 401", got)
 	}
 }

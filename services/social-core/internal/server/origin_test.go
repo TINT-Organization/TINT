@@ -32,7 +32,7 @@ func dialOrigin(t *testing.T, url, token, origin string) (int, error) {
 // OriginPatterns ["*"] aceptaba cualquier sitio (CSWSH). Solo los orígenes
 // de ALLOWED_ORIGINS abren el socket.
 func TestSocialRejectsForeignOrigin(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.AllowedOrigins = []string{"localhost:5173"}
 	srv := httptest.NewServer(NewRouterWithDeps(deps))

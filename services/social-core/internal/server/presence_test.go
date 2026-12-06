@@ -16,7 +16,7 @@ func guestTokenAs(t *testing.T, secret, sub, nick, room string, exp time.Time) s
 	t.Helper()
 	return signGuestToken(t, secret, map[string]any{
 		"sub": sub, "room_id": room, "role": "participant", "nick": nick,
-		"jti": "jti-" + sub, "iss": "tint-identity", "aud": "tint:room", "exp": exp.Unix(),
+		"jti": "jti-" + sub, "iss": "tint-identity", "aud": "tint:social", "exp": exp.Unix(),
 	})
 }
 
@@ -87,7 +87,7 @@ func expectSilence(t *testing.T, cols ...*collector) {
 }
 
 func TestSocialJoinNoticeWithNick(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.LeaveGrace = 300 * time.Millisecond
 	srv := httptest.NewServer(NewRouterWithDeps(deps))
@@ -115,7 +115,7 @@ func TestSocialJoinNoticeWithNick(t *testing.T) {
 }
 
 func TestSocialLeaveNotice(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.LeaveGrace = 300 * time.Millisecond
 	srv := httptest.NewServer(NewRouterWithDeps(deps))
@@ -147,7 +147,7 @@ func TestSocialLeaveNotice(t *testing.T) {
 }
 
 func TestSocialSameUserTwiceEmitsOnce(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.LeaveGrace = 300 * time.Millisecond
 	srv := httptest.NewServer(NewRouterWithDeps(deps))
@@ -196,7 +196,7 @@ func TestSocialSameUserTwiceEmitsOnce(t *testing.T) {
 // Reingreso dentro de la gracia (doble montaje StrictMode / refresh):
 // un solo "entró", ningún "salió".
 func TestSocialRejoinWithinGraceIsSilent(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.LeaveGrace = 300 * time.Millisecond
 	srv := httptest.NewServer(NewRouterWithDeps(deps))
@@ -235,7 +235,7 @@ func TestSocialRejoinWithinGraceIsSilent(t *testing.T) {
 
 // Reingreso tras la gracia: cuenta como entrada nueva (y la salida sí se avisó).
 func TestSocialRejoinAfterGraceEmitsAgain(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.LeaveGrace = 200 * time.Millisecond
 	srv := httptest.NewServer(NewRouterWithDeps(deps))

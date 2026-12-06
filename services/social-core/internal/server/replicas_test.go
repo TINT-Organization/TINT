@@ -26,7 +26,7 @@ func replica(t *testing.T, mr *miniredis.Miniredis, secret string) string {
 // réplica no llegaban a los usuarios conectados a las demás. Ahora viajan
 // por el mismo canal Redis que el chat, con dedup por event_id.
 func TestReactionsReachOtherReplicasOnce(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	urlA, urlB := replica(t, mr, secret), replica(t, mr, secret)
 	exp := time.Now().Add(time.Hour)

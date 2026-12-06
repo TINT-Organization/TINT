@@ -20,7 +20,7 @@ func roleTicket(t *testing.T, secret, sub, nick, role, room string) string {
 	t.Helper()
 	return signGuestToken(t, secret, map[string]any{
 		"sub": sub, "room_id": room, "role": role, "nick": nick,
-		"jti": "jti-" + sub, "iss": "tint-identity", "aud": "tint:room", "exp": time.Now().Add(time.Hour).Unix(),
+		"jti": "jti-" + sub, "iss": "tint-identity", "aud": "tint:social", "exp": time.Now().Add(time.Hour).Unix(),
 	})
 }
 
@@ -83,9 +83,9 @@ func TestIsModerator(t *testing.T) {
 		{"cohost de la sala", auth.Claims{Role: "cohost", RoomID: "r1", IsGuest: true}, true},
 		{"participante", auth.Claims{Role: "participant", RoomID: "r1", IsGuest: true}, false},
 		{"host de otra sala", auth.Claims{Role: "host", RoomID: "r2", IsGuest: true}, false},
-		// Un Firebase ID token no está ligado a ninguna sala: no prueba ser
-		// dueño de esta (falla cerrado; el host usa su sync-ticket).
-		{"firebase sin sala", auth.Claims{Role: "host"}, false},
+		// Claims sin verificar por VerifyGuest ni sala: no prueban ser dueño
+		// de esta (falla cerrado; el host usa su ticket tint:social).
+		{"host sin ticket ni sala", auth.Claims{Role: "host"}, false},
 	}
 	for _, tc := range cases {
 		if got := isModerator(tc.c, "r1"); got != tc.want {
@@ -95,7 +95,7 @@ func TestIsModerator(t *testing.T) {
 }
 
 func TestLaserHostBroadcastsToRoom(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	url := laserURL(t, testDeps(secret))
 	h, colH := joinCol(t, url, roleTicket(t, secret, "host-1", "Ana", "host", "r1"))
 	defer h.Close(websocket.StatusNormalClosure, "")
@@ -119,7 +119,7 @@ func TestLaserHostBroadcastsToRoom(t *testing.T) {
 }
 
 func TestLaserForbiddenForParticipant(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	url := laserURL(t, testDeps(secret))
 	g, colG := joinCol(t, url, guestTokenAs(t, secret, "guest:beto", "Beto", "r1", exp0()))
 	defer g.Close(websocket.StatusNormalClosure, "")
@@ -132,7 +132,7 @@ func TestLaserForbiddenForParticipant(t *testing.T) {
 }
 
 func TestLaserInvalidPayload(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	url := laserURL(t, testDeps(secret))
 	h, colH := joinCol(t, url, roleTicket(t, secret, "host-1", "Ana", "host", "r1"))
 	defer h.Close(websocket.StatusNormalClosure, "")
@@ -151,7 +151,7 @@ func TestLaserInvalidPayload(t *testing.T) {
 }
 
 func TestLaserRateLimited30PerSecond(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	fixed := time.Date(2026, 10, 11, 12, 0, 0, 0, time.UTC)
 	deps := testDeps(secret)
 	deps.Now = func() time.Time { return fixed }
@@ -180,7 +180,7 @@ func waitSubs(t *testing.T, mr *miniredis.Miniredis, channel string, n int) {
 }
 
 func TestLaserReachesOtherReplicasOnce(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	urlA, urlB := replica(t, mr, secret), replica(t, mr, secret)
 	h, colH := joinCol(t, urlA, roleTicket(t, secret, "host-1", "Ana", "host", "r1"))

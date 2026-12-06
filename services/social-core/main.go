@@ -14,7 +14,7 @@ func main() {
 		slog.Error("configuración inválida", "error", err)
 		os.Exit(2)
 	}
-	if err := server.Run(os.Getenv); err != nil {
+	if err := server.Run(os.LookupEnv); err != nil {
 		slog.Error("social-core terminó con error", "error", err)
 		os.Exit(1)
 	}

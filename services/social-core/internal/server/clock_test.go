@@ -15,7 +15,7 @@ import (
 // confirmado en vivo). Los relojes de cliente y servidor no se comparan: un
 // occurred_at futuro se recorta a received_at.
 func TestSocialAcceptsClientClockAhead(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	fixed := time.Date(2026, 10, 11, 12, 0, 0, 0, time.UTC)
 	deps := testDeps(secret)
 	deps.Now = func() time.Time { return fixed }

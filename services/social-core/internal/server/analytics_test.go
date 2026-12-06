@@ -38,7 +38,7 @@ func expectNone[T any](t *testing.T, ch <-chan T, what string) {
 }
 
 func TestSocialTracksChatWithUserAndReceivedAt(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	fixed := time.Date(2026, 10, 11, 12, 0, 0, 0, time.UTC)
 	deps := testDeps(secret)
 	deps.Now = func() time.Time { return fixed }
@@ -73,7 +73,7 @@ func TestSocialTracksChatWithUserAndReceivedAt(t *testing.T) {
 }
 
 func TestSocialTracksPresenceJoinAndLeave(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	deps.LeaveGrace = 50 * time.Millisecond
 	presence := make(chan analytics.Presence, 8)
@@ -126,7 +126,7 @@ func TestSocialTracksPresenceJoinAndLeave(t *testing.T) {
 }
 
 func TestSocialTracksAcceptedReactionsOnly(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	deps := testDeps(secret)
 	reacts := make(chan analytics.Reaction, 16)
 	deps.TrackReaction = func(r analytics.Reaction) { reacts <- r }
@@ -168,7 +168,7 @@ func TestSocialTracksAcceptedReactionsOnly(t *testing.T) {
 // De punta a punta con Redis (miniredis): los campos que llegan al stream
 // son los del contrato y nunca el texto ni el nick.
 func TestSocialAnalyticsReachStream(t *testing.T) {
-	secret := "s3cr3t"
+	secret := testSecret
 	mr := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	defer client.Close()

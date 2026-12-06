@@ -88,7 +88,7 @@ func closeCode(t *testing.T, c *websocket.Conn) (websocket.StatusCode, []byte) {
 // cierra con 4003; uno revocado, con 4001. Antes respondía 401 antes del
 // upgrade y el navegador solo veía 1006 (reconectaba para siempre).
 func TestSocialTerminalTokensUpgradeAndClose(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	base, _ := closedReplica(t, mr, secret)
 	url := wsSocialURL(base, "r1")
@@ -118,7 +118,7 @@ func TestSocialTerminalTokensUpgradeAndClose(t *testing.T) {
 // (b) ADR 0019: con room:{id}:closed presente, el handshake hace upgrade y
 // cierra con 4010 sin enviar el historial (HU-LIVE-08 AC3).
 func TestSocialClosedRoomHandshakeClosesWith4010(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	base, _ := closedReplica(t, mr, secret)
 	if err := mr.Set(roomClosedKey("r1"), "1"); err != nil {
@@ -141,7 +141,7 @@ func TestSocialClosedRoomHandshakeClosesWith4010(t *testing.T) {
 // 4010 todos los sockets sociales de la sala (host incluido); otra sala
 // sigue abierta.
 func TestSocialRoomClosedClosesAllWith4010(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	base, _ := closedReplica(t, mr, secret)
 	// Sin collector: closeCode es el único lector de estas conexiones (dos
@@ -200,7 +200,7 @@ func getChat(t *testing.T, base, roomID, token string) (int, []byte) {
 // (d) ADR 0019 / HU-LIVE-09 AC3: el host lee el historial del chat por REST
 // aunque la sala esté deshabilitada; nadie más puede.
 func TestSocialChatHistoryRESTForHost(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	base, deps := closedReplica(t, mr, secret)
 	ctx := context.Background()
@@ -246,7 +246,7 @@ func TestSocialChatHistoryRESTForHost(t *testing.T) {
 		"host de otra sala":   {roleTicket(t, secret, "host-2", "Beto", "host", "r2"), http.StatusForbidden},
 		"sin token":           {"", http.StatusUnauthorized},
 		"firma inválida":      {roleTicket(t, "otro-secreto", "host-1", "Ana", "host", "r1"), http.StatusUnauthorized},
-		"host token caducado": {signGuestToken(t, secret, map[string]any{"sub": "host-1", "room_id": "r1", "role": "host", "nick": "Ana", "jti": "jti-h", "iss": "tint-identity", "aud": "tint:room", "exp": time.Now().Add(-time.Minute).Unix()}), http.StatusUnauthorized},
+		"host token caducado": {signGuestToken(t, secret, map[string]any{"sub": "host-1", "room_id": "r1", "role": "host", "nick": "Ana", "jti": "jti-h", "iss": "tint-identity", "aud": "tint:social", "exp": time.Now().Add(-time.Minute).Unix()}), http.StatusUnauthorized},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if status, body := getChat(t, base, "r1", tc.token); status != tc.want {
@@ -287,7 +287,7 @@ func markLive(t *testing.T, mr *miniredis.Miniredis, roomID string) {
 // started_at_ms + at_ms según el reloj del servidor (sin comandos de sync:
 // una sala live no tiene vídeo sincronizado).
 func TestTriviaFiresAtStreamMinute(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	markLive(t, mr, "r1")
 	clock, timers := newTestClock(), &fakeTimers{}
@@ -319,7 +319,7 @@ func TestTriviaFiresAtStreamMinute(t *testing.T) {
 // (e) "Lanzar ahora": el host abre una pregunta programada de inmediato; un
 // invitado no puede.
 func TestTriviaLaunchNow(t *testing.T) {
-	const secret = "s3cr3t"
+	const secret = testSecret
 	mr := miniredis.RunT(t)
 	clock, timers := newTestClock(), &fakeTimers{}
 	url, _ := redisReplica(t, mr, secret, clock, timers)
