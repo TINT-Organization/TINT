@@ -1,5 +1,6 @@
 #include "net/mute_api.hpp"
 
+#include "log/log.hpp"
 #include "moderation/mute_store.hpp"
 
 namespace voice::net {
@@ -68,17 +69,29 @@ MuteDecision decide_mute_request(const MuteRequest& request, const auth::TokenVe
   const bool put = request.method == "PUT";
   if (!put && request.method != "DELETE") return Reject{405, "method not allowed"};
 
+  // Escenario 4: cada rechazo de autorización deja un warn (motivo, ruta y sala); nunca el token.
+  const std::string_view route = mute_path ? "/api/v1/voice/rooms/{room_id}/mutes/{user_id}"
+                                           : "/api/v1/voice/rooms/{room_id}/stage/{user_id}";
+  // `reason` va a la respuesta; `logged` (el motivo exacto del verificador) solo al log.
+  auto reject = [&](unsigned status, std::string_view reason, std::string_view logged = {}) {
+    logging::warn("token rechazado", {{"reason", logged.empty() ? reason : logged},
+                                      {"route", route},
+                                      {"method", request.method},
+                                      {"room_id", path.first}});
+    return Reject{status, std::string(reason)};
+  };
+
   auto token = bearer_token(request.authorization);
-  if (!token) return Reject{401, "bearer token required"};
+  if (!token) return reject(401, "bearer token required");
   // Aquí un token caducado es un 401 más: no hay WebSocket al que mandar 4003.
   auto claims = verifier.verify(*token, now_s);
-  if (!claims) return Reject{401, "invalid token"};
-  if (claims->room_id != path.first) return Reject{403, "token is for another room"};
-  if (!moderation::can_moderate(claims->role)) return Reject{403, "only the host can moderate"};
+  if (!claims) return reject(401, "invalid token", auth::to_string(claims.error()));
+  if (claims->room_id != path.first) return reject(403, "token is for another room");
+  if (!moderation::can_moderate(claims->role)) return reject(403, "only the host can moderate");
 
   auto revoked = revocation.is_revoked(claims->jti);
   if (!revoked) return Reject{503, "revocation store unavailable"};
-  if (*revoked) return Reject{401, "token revoked"};
+  if (*revoked) return reject(401, "token revoked");
   if (stage_path) return StageCommand{std::move(path.first), std::move(path.second), put};
   return MuteCommand{std::move(path.first), std::move(path.second), put};
 }

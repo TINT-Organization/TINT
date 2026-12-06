@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include "support/capture_log.hpp"
 #include "support/fake_revocation.hpp"
 #include "support/jwt.hpp"
 
@@ -199,4 +200,46 @@ TEST(RestErrorCode, MapsStatusToUpperSnake) {
   EXPECT_EQ(rest_error_code(404), "NOT_FOUND");
   EXPECT_EQ(rest_error_code(405), "METHOD_NOT_ALLOWED");
   EXPECT_EQ(rest_error_code(503), "UNAVAILABLE");
+}
+
+// Escenario 4: cada rechazo de autorización deja un warn con motivo, ruta y sala; nunca el token.
+TEST_F(MuteApiTest, LogsRejectionsWithoutTheToken) {
+  auto wrong_aud = host_claims();
+  wrong_aud["aud"] = "tint:stream";
+  auto participant = guest_claims();
+  struct Case {
+    std::optional<std::string> authorization;
+    std::string reason;
+  };
+  for (const auto& c :
+       {Case{std::nullopt, "bearer token required"}, Case{bearer(wrong_aud), "wrong audience"},
+        Case{bearer(host_claims("room-2")), "token is for another room"},
+        Case{bearer(participant), "only the host can moderate"}}) {
+    CaptureLog log;
+    decide("PUT", kPath, c.authorization);
+    const std::string out = log.str();
+    EXPECT_NE(out.find(R"("level":"warn")"), std::string::npos) << out;
+    EXPECT_NE(out.find(R"("reason":")" + c.reason + "\""), std::string::npos) << out;
+    EXPECT_NE(out.find(R"("route":"/api/v1/voice/rooms/{room_id}/mutes/{user_id}")"), std::string::npos)
+        << out;
+    EXPECT_NE(out.find(R"("method":"PUT")"), std::string::npos) << out;
+    EXPECT_NE(out.find(R"("room_id":"room-1")"), std::string::npos) << out;
+    if (c.authorization) {
+      EXPECT_EQ(out.find(c.authorization->substr(7)), std::string::npos) << "nunca se registra el token";
+    }
+  }
+}
+
+TEST_F(MuteApiTest, LogsRevokedTokensOnTheStageRoute) {
+  revocation.revoke("jti-host");
+  CaptureLog log;
+  decide("DELETE", "/api/v1/voice/rooms/room-1/stage/guest%3Aana", bearer(host_claims()));
+  EXPECT_NE(log.str().find(R"("reason":"token revoked")"), std::string::npos) << log.str();
+  EXPECT_NE(log.str().find(R"("route":"/api/v1/voice/rooms/{room_id}/stage/{user_id}")"), std::string::npos);
+}
+
+TEST_F(MuteApiTest, DoesNotLogAcceptedRequests) {
+  CaptureLog log;
+  decide("PUT", kPath, bearer(host_claims()));
+  EXPECT_EQ(log.str(), "");
 }

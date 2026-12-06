@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cctype>
 
+#include "log/log.hpp"
+
 namespace voice::net {
 namespace {
 
@@ -18,6 +20,11 @@ std::string lower(std::string_view s) {
   std::ranges::transform(out, out.begin(),
                          [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return out;
+}
+
+// Escenario 4: deja rastro de cada token rechazado (motivo, ruta y sala); nunca el token.
+void log_rejection(std::string_view reason, std::string_view room_id) {
+  logging::warn("token rechazado", {{"reason", reason}, {"route", kVoicePath}, {"room_id", room_id}});
 }
 
 }  // namespace
@@ -83,14 +90,21 @@ HandshakeDecision decide_handshake(const HandshakeRequest& request, const auth::
 
   auto claims = verifier.verify(token->second, now_s);
   if (!claims) {
+    log_rejection(auth::to_string(claims.error()), room->second);
     if (claims.error() == auth::TokenError::Expired) return AcceptThenClose{4003, "token expired"};
     return Reject{401, "invalid token"};
   }
-  if (claims->room_id != room->second) return Reject{403, "token is for another room"};
+  if (claims->room_id != room->second) {
+    log_rejection("token is for another room", room->second);
+    return Reject{403, "token is for another room"};
+  }
 
   auto revoked = revocation.is_revoked(claims->jti);
   if (!revoked) return Reject{503, "revocation store unavailable"};
-  if (*revoked) return AcceptThenClose{4001, "token revoked"};
+  if (*revoked) {
+    log_rejection("token revoked", room->second);
+    return AcceptThenClose{4001, "token revoked"};
+  }
 
   // ADR 0019: una sala deshabilitada cierra a todos, también al host (gana sobre 4009).
   auto closed = rooms.is_closed(room->second);
