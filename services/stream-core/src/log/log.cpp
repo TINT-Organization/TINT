@@ -91,7 +91,7 @@ std::string_view level_name(Level level) {
 }
 
 std::string format_entry(std::string_view service_name, Level level, std::string_view message,
-                         std::chrono::system_clock::time_point at) {
+                         std::chrono::system_clock::time_point at, Fields fields) {
   std::string out;
   out.reserve(message.size() + 96);
   out += R"({"timestamp":")";
@@ -102,6 +102,12 @@ std::string format_entry(std::string_view service_name, Level level, std::string
   out += escape(service_name);
   out += R"(","message":")";
   out += escape(message);
+  for (const auto& [key, value] : fields) {
+    out += R"(",")";
+    out += escape(key);
+    out += R"(":")";
+    out += escape(value);
+  }
   out += "\"}\n";
   return out;
 }
@@ -119,9 +125,9 @@ std::string_view service() { return g_service; }
 
 bool enabled(Level level) { return static_cast<int>(level) >= static_cast<int>(g_threshold.load()); }
 
-void write(Level level, std::string_view message) {
+void write(Level level, std::string_view message, Fields fields) {
   if (!enabled(level)) return;
-  const std::string line = format_entry(g_service, level, message, std::chrono::system_clock::now());
+  const std::string line = format_entry(g_service, level, message, std::chrono::system_clock::now(), fields);
   const std::lock_guard<std::mutex> lock(g_write_mutex);
   std::cout << line << std::flush;
 }

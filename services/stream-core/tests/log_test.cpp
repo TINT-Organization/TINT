@@ -78,4 +78,24 @@ TEST_F(LogTest, WriteFiltersBelowTheThresholdAndEmitsJsonAbove) {
   EXPECT_NE(output.find("\"message\":\"visible\""), std::string::npos);
 }
 
+TEST_F(LogTest, FormatEntryAddsEscapedFieldsAfterTheMessage) {
+  const std::string line = stream::logging::format_entry(
+      "stream-core", Level::kWarn, "token rechazado", std::chrono::system_clock::time_point{},
+      {{"reason", "wrong audience"}, {"room_id", "sala \"1\""}});
+  EXPECT_NE(line.find(R"("message":"token rechazado","reason":"wrong audience","room_id":"sala \"1\""})"),
+            std::string::npos)
+      << line;
+  EXPECT_EQ(std::count(line.begin(), line.end(), '\n'), 1);
+}
+
+TEST_F(LogTest, WarnWithFieldsWritesThem) {
+  std::ostringstream captured;
+  auto* previous = std::cout.rdbuf(captured.rdbuf());
+  stream::logging::warn("rechazado", {{"route", "/api/v1/stream/rooms/{room_id}/whep"}});
+  std::cout.rdbuf(previous);
+  EXPECT_NE(captured.str().find(R"("message":"rechazado","route":"/api/v1/stream/rooms/{room_id}/whep")"),
+            std::string::npos)
+      << captured.str();
+}
+
 }  // namespace

@@ -44,6 +44,21 @@ Target parse_target(std::string_view path) {
   return {};
 }
 
+std::string route_template(Route route) {
+  switch (route) {
+    case Route::Whip:
+      return "/api/v1/stream/rooms/{room_id}/whip";
+    case Route::Whep:
+      return "/api/v1/stream/rooms/{room_id}/whep";
+    case Route::IceServers:
+      return "/api/v1/stream/rooms/{room_id}/ice-servers";
+    case Route::Session:
+      return "/api/v1/stream/sessions/{session_id}";
+    default:
+      return {};
+  }
+}
+
 Method expected_method(Route route) {
   switch (route) {
     case Route::Health:
@@ -144,7 +159,7 @@ bool origin_allowed(const std::string& origin, const std::vector<std::string>& a
   return std::ranges::find(allowed, host) != allowed.end();
 }
 
-Decision decide(const Request& r, DecisionContext& ctx) {
+Decision decide(const Request& r, DecisionContext& ctx, std::optional<AuthRejection>* rejection) {
   const Target target = parse_target(r.path);
   if (target.route == Route::Unknown) return Problem{404, "NOT_FOUND", "Ruta desconocida."};
 
@@ -165,25 +180,37 @@ Decision decide(const Request& r, DecisionContext& ctx) {
     return Problem{403, "FORBIDDEN", "Origen no permitido."};
 
   // --- Autenticación (falla cerrado) ---
+  // En las rutas de sala la sala es la de la URL; en las de sesión, la de la sesión (si se conoce).
+  const bool room_route = target.route != Route::Session;
+  auto reject = [&](Problem problem, std::string_view reason, std::string room_id) {
+    if (rejection)
+      *rejection = AuthRejection{std::string(reason), route_template(target.route), std::move(room_id)};
+    return problem;
+  };
+  const std::string url_room = room_route ? target.id : std::string();
+
   constexpr std::string_view kBearer = "Bearer ";
   if (!r.authorization.starts_with(kBearer) || r.authorization.size() == kBearer.size())
-    return Problem{401, "UNAUTHORIZED", "Falta el token (Authorization: Bearer)."};
+    return reject({401, "UNAUTHORIZED", "Falta el token (Authorization: Bearer)."}, "bearer token required",
+                  url_room);
   auto claims = ctx.verifier.verify(std::string_view(r.authorization).substr(kBearer.size()), ctx.now_s);
   if (!claims) {
+    const auto reason = auth::to_string(claims.error());
     if (claims.error() == auth::TokenError::Expired)
-      return Problem{401, "TOKEN_EXPIRED", "El token caducó; pide uno nuevo."};
-    return Problem{401, "UNAUTHORIZED", "Token inválido."};
+      return reject({401, "TOKEN_EXPIRED", "El token caducó; pide uno nuevo."}, reason, url_room);
+    return reject({401, "UNAUTHORIZED", "Token inválido."}, reason, url_room);
   }
   auto revoked = ctx.revocation.is_revoked(claims->jti);
   if (!revoked) return Problem{503, "UNAVAILABLE", "No se pudo comprobar el token; reintenta."};
-  if (*revoked) return Problem{401, "TOKEN_REVOKED", "El token fue revocado."};
+  if (*revoked) return reject({401, "TOKEN_REVOKED", "El token fue revocado."}, "token revoked", url_room);
 
   // --- Sesiones (PATCH / DELETE) ---
   if (target.route == Route::Session) {
     auto session = ctx.sessions.session(target.id);
     if (!session) return Problem{404, "SESSION_NOT_FOUND", "La sesión no existe o ya terminó."};
     if (session->room_id != claims->room_id || session->owner_sub != claims->sub)
-      return Problem{403, "FORBIDDEN", "La sesión pertenece a otro usuario."};
+      return reject({403, "FORBIDDEN", "La sesión pertenece a otro usuario."},
+                    "session belongs to another user", session->room_id);
     if (r.method == Method::Delete) return DeleteCommand{target.id, *claims};
     if (media_type(r.content_type) != "application/trickle-ice-sdpfrag")
       return Problem{415, "UNSUPPORTED_MEDIA_TYPE", "Se esperaba application/trickle-ice-sdpfrag."};
@@ -194,9 +221,11 @@ Decision decide(const Request& r, DecisionContext& ctx) {
   }
 
   // --- Rutas de sala ---
-  if (claims->room_id != target.id) return Problem{403, "FORBIDDEN", "El token es de otra sala."};
+  if (claims->room_id != target.id)
+    return reject({403, "FORBIDDEN", "El token es de otra sala."}, "token is for another room", target.id);
   if (target.route == Route::Whip && !claims->is_host())
-    return Problem{403, "FORBIDDEN_ROLE", "Solo el host puede transmitir en esta sala."};
+    return reject({403, "FORBIDDEN_ROLE", "Solo el host puede transmitir en esta sala."},
+                  "only the host can publish", target.id);
 
   auto flags = ctx.rooms.flags(target.id);
   if (!flags) return Problem{503, "UNAVAILABLE", "No se pudo comprobar el estado de la sala; reintenta."};

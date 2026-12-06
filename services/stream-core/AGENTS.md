@@ -50,8 +50,8 @@ La tabla completa de rutas y respuestas está en [dominio-transmision §3](../..
 ## Estructura
 | Ruta | Rol | ¿Puro? |
 | :--- | :--- | :--- |
-| `src/http/request_decision` | Tabla de decisión de WHIP/WHEP. | ✅ |
-| `src/http/handler` | Respuestas: `201` + `Location` + `Link rel="ice-server"`, CORS y rutas internas. | ✅ (con fakes) |
+| `src/http/request_decision` | Tabla de decisión de WHIP/WHEP; devuelve además el motivo de un rechazo de autorización (`AuthRejection`) sin escribir logs. | ✅ |
+| `src/http/handler` | Respuestas: `201` + `Location` + `Link rel="ice-server"`, CORS y rutas internas; registra los tokens rechazados. | ✅ (con fakes) |
 | `src/sdp/offer_inspect`, `src/sdp/munge` | Lectura de la oferta y correcciones de la respuesta (rid `recv`, IP pública, Opus estéreo, start-bitrate, `goog-remb`). | ✅ |
 | `src/rtp/{packet,vp8,rtcp}` | Cabeceras RTP y extensiones, descriptor VP8 y RTCP (RR/SR/NACK/PLI/FIR/REMB). | ✅ |
 | `src/sfu/stream_state` | Ciclo de vida con reloj inyectado. | ✅ |
@@ -121,7 +121,7 @@ make e2e-stream
 | `ALLOWED_ORIGINS` | `localhost:5173,127.0.0.1:5173` | `host[:puerto]`. En compose viene de `STREAM_ALLOWED_ORIGINS`. |
 | `IDENTITY_API_URL` / `INTERNAL_API_SECRET` | — (obligatorias) | Para `POST /api/v1/internal/rooms/{id}/disable` con `X-Internal-Token`. |
 | `STUN_URLS` / `TURN_URLS` / `TURN_SECRET` / `TURN_TTL_SECONDS` | vacío / vacío / vacío / `3600` | Se entregan al cliente en `Link` y en `/ice-servers` (REST API de TURN, igual que voice-core). |
-| `LOG_LEVEL` | `info` | Nivel mínimo de log (`debug`, `info`, `warn`, `error`). Logs JSON a stdout (ADR 0021). |
+| `LOG_LEVEL` | `info` | Nivel mínimo de log (`debug`, `info`, `warn`, `error`). Logs JSON a stdout (ADR 0021). Cada token rechazado (401/403 de autorización en `/api/v1/stream/*`) deja un `warn` `"token rechazado"` con `reason`, `route` (plantilla), `method` y `room_id`; nunca el token. |
 
 ## Limitaciones conocidas
 - **Una réplica.** Salas y sesiones viven en memoria.
