@@ -242,10 +242,10 @@ jobs:
         run: |
           docker build -q -t stream-core:ci services/stream-core
           docker run -d --name stream-core --network ci-stream -p 8086:8086 \
-            -e JWT_SECRET=ci-stream-secret -e REDIS_URL=redis://redis:6379 -e STREAM_PUBLIC_IP=127.0.0.1 \
+            -e JWT_SECRET=ci-stream-secret-0123456789abcdef0123 -e REDIS_URL=redis://redis:6379 -e STREAM_PUBLIC_IP=127.0.0.1 \
             -e IDENTITY_API_URL=http://identity-api:8081 -e INTERNAL_API_SECRET=ci stream-core:ci
           for i in $(seq 1 50); do curl -fs localhost:8086/healthz && break; sleep 0.2; done
-          python3 -I services/stream-core/scripts/smoke.py --url http://localhost:8086 --secret ci-stream-secret
+          python3 -I services/stream-core/scripts/smoke.py --url http://localhost:8086 --secret ci-stream-secret-0123456789abcdef0123
       - name: Logs de stream-core
         if: always()
         run: docker logs --tail 50 stream-core || true
@@ -283,7 +283,7 @@ jobs:
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
     env:
-      JWT_SECRET: ci-load-secret
+      JWT_SECRET: ci-load-secret-0123456789abcdef0123456
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -321,7 +321,7 @@ jobs:
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
     env:
-      JWT_SECRET: ci-load-secret
+      JWT_SECRET: ci-load-secret-0123456789abcdef0123456
     steps:
       - uses: actions/checkout@v4
       - name: Arrancar voice-core (imagen de runtime)
@@ -356,7 +356,7 @@ jobs:
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
     env:
-      JWT_SECRET: ci-load-secret
+      JWT_SECRET: ci-load-secret-0123456789abcdef0123456
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3

@@ -79,7 +79,7 @@ test-stream:
 
 # Prueba rápida contra stream-core levantado (docker compose up -d stream-core).
 smoke-stream:
-	JWT_AUDIENCE=tint:stream python3 -I services/stream-core/scripts/smoke.py --url http://localhost:8086 --secret $${JWT_SECRET:-dev-secret-change-in-prod}
+	JWT_AUDIENCE=tint:stream python3 -I services/stream-core/scripts/smoke.py --url http://localhost:8086 --secret $${JWT_SECRET:-$$(grep -E '^JWT_SECRET=' .env 2>/dev/null | cut -d= -f2-)}
 
 # Spike S2: publicador VP8 simulcast + VIEWERS bots WHEP (libdatachannel) contra stream-core en :8086.
 # Si no está arriba, levanta redis + stream-core con compose y los baja al terminar. VIEWERS=50 DURATION=30.
