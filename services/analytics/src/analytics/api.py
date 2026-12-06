@@ -22,6 +22,7 @@ import hmac
 import json
 import logging
 import re
+import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -226,6 +227,9 @@ class AnalyticsApi:
         token = token.strip()
         if scheme.lower() != "bearer" or not token:
             raise ApiError(401, "falta el token de analítica")
+        # PyJWT comprueba `exp` antes que `iss`/`aud`: un ticket ajeno y caducado respondería
+        # "token expirado" y revelaría que la firma es válida (ADR 0030, AC1). Por eso `exp` se
+        # exige pero se valida a mano, después de la audiencia y el emisor.
         try:
             claims = jwt.decode(
                 token,
@@ -233,12 +237,15 @@ class AnalyticsApi:
                 algorithms=["HS256"],
                 issuer=self.issuer,
                 audience=self._accepted_audiences,
-                options={"require": ["exp", "iss", "aud", "jti"]},
+                options={"require": ["exp", "iss", "aud", "jti"], "verify_exp": False},
             )
-        except jwt.ExpiredSignatureError as exc:
-            raise ApiError(401, "token expirado") from exc
         except jwt.InvalidTokenError as exc:
             raise ApiError(401, "token inválido") from exc
+        exp = claims["exp"]
+        if isinstance(exp, bool) or not isinstance(exp, int | float):
+            raise ApiError(401, "token inválido")
+        if exp <= time.time():
+            raise ApiError(401, "token expirado")
 
         jti = claims["jti"]
         if not isinstance(jti, str) or not jti:
