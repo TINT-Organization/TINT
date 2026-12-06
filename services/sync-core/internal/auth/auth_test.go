@@ -246,3 +246,46 @@ func TestVerifyExpiredForeignAudience(t *testing.T) {
 		t.Errorf("err = %v, want ErrInvalidToken sin ErrTokenExpired", err)
 	}
 }
+
+// Reason clasifica el rechazo para el log del handshake sin exponer el token.
+func TestReason(t *testing.T) {
+	v := NewVerifier(secret, iss, "tint:sync", "")
+	v.now = func() time.Time { return now }
+	own := func(c jwt.MapClaims) { c["aud"] = "tint:sync" }
+	tests := []struct {
+		name  string
+		token string
+		room  string
+		want  string
+	}{
+		{"malformado", "basura", room, "malformed"},
+		{"firma", sign(t, jwt.SigningMethodHS256, []byte("otro-secreto-xxxxxxxxxxxxxxxxxxxx"), own), room, "signature"},
+		{"algoritmo", sign(t, jwt.SigningMethodHS512, []byte(secret), own), room, "signature"},
+		{"audiencia ajena", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) { c["aud"] = "tint:voice" }), room, "audience"},
+		{"audiencia ajena y expirado", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) {
+			c["aud"] = "tint:voice"
+			c["exp"] = now.Add(-time.Minute).Unix()
+		}), room, "audience"},
+		{"varias audiencias", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) { c["aud"] = []string{"tint:sync", "tint:voice"} }), room, "audience"},
+		{"emisor", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) { own(c); c["iss"] = "otro" }), room, "issuer"},
+		{"sin exp", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) { own(c); delete(c, "exp") }), room, "missing_claim"},
+		{"sin sub", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) { own(c); delete(c, "sub") }), room, "missing_claim"},
+		{"expirado", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) { own(c); c["exp"] = now.Add(-time.Minute).Unix() }), room, "expired"},
+		{"otra sala", sign(t, jwt.SigningMethodHS256, []byte(secret), own), "room-2", "room_mismatch"},
+		{"rol", sign(t, jwt.SigningMethodHS256, []byte(secret), func(c jwt.MapClaims) { own(c); c["role"] = "admin" }), room, "unknown_role"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := v.Verify(tt.token, tt.room)
+			if got := Reason(err); got != tt.want {
+				t.Errorf("Reason(%v) = %q, want %q", err, got, tt.want)
+			}
+		})
+	}
+	if got := Reason(nil); got != "" {
+		t.Errorf("Reason(nil) = %q, want vacío", got)
+	}
+	if got := Reason(errors.New("otro")); got != "invalid" {
+		t.Errorf("Reason(desconocido) = %q, want invalid", got)
+	}
+}
