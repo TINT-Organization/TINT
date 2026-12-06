@@ -23,7 +23,7 @@ services:
         missing=""
         for variable in POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB \
           MINIO_ROOT_USER MINIO_ROOT_PASSWORD MINIO_BUCKET \
-          JWT_SECRET JWT_ISSUER JWT_AUDIENCE FIREBASE_PROJECT_ID TURN_SECRET \
+          JWT_SECRET JWT_ISSUER FIREBASE_PROJECT_ID TURN_SECRET \
           MONGO_ROOT_PASSWORD MONGO_URI INTERNAL_API_SECRET \
           MONGO_APP_PASSWORD CHAT_META_PEPPER; do
           value=$$(printenv "$$variable" || true)
@@ -34,6 +34,24 @@ services:
         if [ -n "$$missing" ]; then
           printf 'Missing required variables in .env:%b\n' "$$missing" >&2
           printf 'Run make env-sync (or python scripts/env_sync.py) to add them from .env.example.\n' >&2
+          exit 1
+        fi
+        # Escenario 4 (ADR 0030): ningún servicio arranca con un secreto de ejemplo o débil.
+        # Nunca se imprime el valor; make env-sync genera secretos aleatorios en el .env local.
+        weak=""
+        for variable in JWT_SECRET TURN_SECRET INTERNAL_API_SECRET; do
+          value=$$(printenv "$$variable" || true)
+          lowered=$$(printf '%s' "$$value" | tr '[:upper:]' '[:lower:]')
+          case "$$lowered" in
+            *change-in-prod*|*change-me*|*changeme*) weak="$$weak\n  - $$variable (valor de ejemplo)"; continue ;;
+          esac
+          if [ "$$(printf '%s' "$$value" | wc -c)" -lt 32 ]; then
+            weak="$$weak\n  - $$variable (menos de 32 bytes)"
+          fi
+        done
+        if [ -n "$$weak" ]; then
+          printf 'Weak or sample secrets in .env:%b\n' "$$weak" >&2
+          printf 'Generate them with: openssl rand -hex 32 (or run make env-sync in development).\n' >&2
           exit 1
         fi
         # Login local con el Firebase Auth Emulator (ADR 0024): solo con un proyecto demo-*.
@@ -355,7 +373,7 @@ services:
       JWT_AUDIENCE: tint:analytics
       # ADR 0030 (transición): audiencia legada aceptada hasta que web y Android pidan tickets por
       # servicio. La vacía el PR que cierra la transición.
-      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-tint:room}
+      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-}
       ANALYTICS_PORT: ${ANALYTICS_PORT:-8084}
       # Orígenes (con esquema) que pueden llamar a la API desde el navegador.
       ANALYTICS_ALLOWED_ORIGINS: ${ANALYTICS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
@@ -432,7 +450,7 @@ services:
       JWT_AUDIENCE: tint:social
       # ADR 0030 (transición): audiencia legada aceptada hasta que web y Android pidan tickets por
       # servicio. La vacía el PR que cierra la transición.
-      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-tint:room}
+      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-tint-login}
       # Orígenes (host[:puerto]) que pueden abrir /ws/social.
       ALLOWED_ORIGINS: ${SOCIAL_ALLOWED_ORIGINS:-localhost:5173,127.0.0.1:5173,localhost}
@@ -484,7 +502,7 @@ services:
       JWT_AUDIENCE: tint:sync
       # ADR 0030 (transición): audiencia legada aceptada hasta que web y Android pidan tickets por
       # servicio. La vacía el PR que cierra la transición.
-      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-tint:room}
+      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-}
       ALLOWED_ORIGINS: ${SYNC_ALLOWED_ORIGINS:-localhost:5173,127.0.0.1:5173,localhost}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
@@ -556,7 +574,7 @@ services:
       JWT_AUDIENCE: tint:api
       # ADR 0030 (transición): audiencia legada aceptada hasta que web y Android pidan tickets por
       # servicio. La vacía el PR que cierra la transición.
-      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-tint:room}
+      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-}
       SERVICE_TICKET_TTL_SECONDS: ${SERVICE_TICKET_TTL_SECONDS:-600}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-tint-login}
       # Solo desarrollo (ADR 0024): acepta los ID tokens sin firma del emulador. Vacío = Firebase real.
@@ -601,7 +619,7 @@ services:
       JWT_AUDIENCE: tint:voice
       # ADR 0030 (transición): audiencia legada aceptada hasta que web y Android pidan tickets por
       # servicio. La vacía el PR que cierra la transición.
-      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-tint:room}
+      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-}
       ALLOWED_ORIGINS: ${VOICE_ALLOWED_ORIGINS:-localhost:5173,127.0.0.1:5173,localhost}
       VOICE_MAX_MEMBERS: ${VOICE_MAX_MEMBERS:-8}
       STUN_URLS: ${STUN_URLS:-stun:localhost:3478}
@@ -716,7 +734,7 @@ services:
       JWT_AUDIENCE: tint:stream
       # ADR 0030 (transición): audiencia legada aceptada hasta que web y Android pidan tickets por
       # servicio. La vacía el PR que cierra la transición.
-      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-tint:room}
+      JWT_LEGACY_AUDIENCE: ${JWT_LEGACY_AUDIENCE:-}
       ALLOWED_ORIGINS: ${STREAM_ALLOWED_ORIGINS:-localhost:5173,127.0.0.1:5173,localhost}
       IDENTITY_API_URL: http://identity-api:8081
       INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
