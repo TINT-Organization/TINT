@@ -15,13 +15,14 @@ docker compose up -d redis
 
 # 2. sync-core en :8083 (otra terminal)
 cd services/sync-core
-JWT_SECRET=dev-secret-change-in-prod SYNC_CORE_ADDR=:8083 REDIS_URL=redis://localhost:6379 go run .
+export JWT_SECRET=$(openssl rand -hex 32)   # el mismo valor en esta terminal y en la de k6
+SYNC_CORE_ADDR=:8083 REDIS_URL=redis://localhost:6379 go run .
 
 # 3. Prueba (desde la raíz del monorepo)
-k6 run -e ROOM_ID=sala-carga services/sync-core/loadtest/sync.js
+k6 run -e ROOM_ID=sala-carga -e JWT_SECRET=$JWT_SECRET services/sync-core/loadtest/sync.js
 
 # Humo rápido
-k6 run -e ROOM_ID=sala-humo -e VUS=5 -e DURATION=10s services/sync-core/loadtest/sync.js
+k6 run -e ROOM_ID=sala-humo -e JWT_SECRET=$JWT_SECRET -e VUS=5 -e DURATION=10s services/sync-core/loadtest/sync.js
 ```
 
 > k6 no envía cabecera `Origin`, así que `ALLOWED_ORIGINS` no interfiere. Para 500 conexiones conviene subir el límite de descriptores (`ulimit -n 4096`) en la máquina que corre k6 y sync-core.
@@ -34,8 +35,8 @@ k6 run -e ROOM_ID=sala-humo -e VUS=5 -e DURATION=10s services/sync-core/loadtest
 | `VUS` | `500` | Conexiones simultáneas (VU 1 es el Host). |
 | `DURATION` | `60s` | Tiempo que cada VU mantiene su conexión (`ms`, `s`, `m`, `h`). |
 | `SEEK_EVERY` | `10s` | Intervalo de `SEEK` del Host. |
-| `JWT_SECRET` | `dev-secret-change-in-prod` | Secreto HS256 compartido con sync-core. |
-| `JWT_ISSUER` / `JWT_AUDIENCE` | `tint-identity` / `tint:room` | Deben coincidir con la configuración del servicio. |
+| `JWT_SECRET` | — (obligatoria, ≥ 32 bytes) | Secreto HS256 compartido con sync-core (que no arranca con uno corto o de ejemplo). |
+| `JWT_ISSUER` / `JWT_AUDIENCE` | `tint-identity` / `tint:sync` | Deben coincidir con la configuración del servicio. |
 | `PROBE_FORBIDDEN` | `true` | `false` desactiva el intento de `PAUSE` de los participantes. |
 
 ## Cómo leer los resultados

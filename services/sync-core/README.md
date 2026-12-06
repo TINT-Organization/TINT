@@ -426,9 +426,9 @@ Las pruebas usan `miniredis` para el store, el bus y la telemetría. Los benchma
 
 ```bash
 # CI
-k6 run -e VUS=50 -e DURATION=20s services/sync-core/loadtest/sync.js
+k6 run -e JWT_SECRET=$JWT_SECRET -e VUS=50 -e DURATION=20s services/sync-core/loadtest/sync.js
 # Completa (500 VUs, mejor desde otra máquina)
-k6 run -e ROOM_ID=sala-carga services/sync-core/loadtest/sync.js
+k6 run -e JWT_SECRET=$JWT_SECRET -e ROOM_ID=sala-carga services/sync-core/loadtest/sync.js
 ```
 
 Umbrales: `sync_broadcast_latency_ms` p99 < 100 ms, `sync_drift_ms` p99 < 500 ms, `ws_connecting` p95 < 1 s y `sync_forbidden_errors` > 99 %.
