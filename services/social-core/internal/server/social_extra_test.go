@@ -11,7 +11,6 @@ import (
 	"nhooyr.io/websocket"
 
 	"github.com/HanamDavid/tint-monorepo/services/social-core/internal/analytics"
-	"github.com/HanamDavid/tint-monorepo/services/social-core/internal/auth"
 	"github.com/HanamDavid/tint-monorepo/services/social-core/internal/chat"
 	"github.com/HanamDavid/tint-monorepo/services/social-core/internal/reactions"
 	"github.com/HanamDavid/tint-monorepo/services/social-core/internal/socialevent"
@@ -24,19 +23,6 @@ func sendRaw(t *testing.T, c *websocket.Conn, v any) {
 	defer cancel()
 	if err := c.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatalf("write: %v", err)
-	}
-}
-
-func TestSocialHostCanJoin(t *testing.T) {
-	deps := testDeps("s")
-	deps.HostKeys = auth.StaticKeys{"k1": &testHostKey(t).PublicKey}
-	srv := httptest.NewServer(NewRouterWithDeps(deps))
-	defer srv.Close()
-	wsBase := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws/social?room_id=cualquiera"
-	c := dial(t, wsBase, hostToken(t, testHostKey(t), "host-1", "Host"))
-	defer c.Close(websocket.StatusNormalClosure, "")
-	if m := readJSON(t, c); m["type"] != "history" {
-		t.Fatalf("host join = %v, want history", m)
 	}
 }
 

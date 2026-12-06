@@ -83,9 +83,9 @@ func TestIsModerator(t *testing.T) {
 		{"cohost de la sala", auth.Claims{Role: "cohost", RoomID: "r1", IsGuest: true}, true},
 		{"participante", auth.Claims{Role: "participant", RoomID: "r1", IsGuest: true}, false},
 		{"host de otra sala", auth.Claims{Role: "host", RoomID: "r2", IsGuest: true}, false},
-		// Un Firebase ID token no está ligado a ninguna sala: no prueba ser
-		// dueño de esta (falla cerrado; el host usa su sync-ticket).
-		{"firebase sin sala", auth.Claims{Role: "host"}, false},
+		// Claims sin verificar por VerifyGuest ni sala: no prueban ser dueño
+		// de esta (falla cerrado; el host usa su ticket tint:social).
+		{"host sin ticket ni sala", auth.Claims{Role: "host"}, false},
 	}
 	for _, tc := range cases {
 		if got := isModerator(tc.c, "r1"); got != tc.want {
