@@ -76,7 +76,7 @@ function listRooms(s) {
 
 function syncTicket(s) {
   const roomId = s.roomIds[Math.floor(Math.random() * s.roomIds.length)];
-  return http.post(`${BASE_URL}/api/v1/rooms/${roomId}/sync-ticket`, null, {
+  return http.post(`${BASE_URL}/api/v1/rooms/${roomId}/tickets/sync`, null, {
     ...authHeaders(s.token),
     tags: { endpoint: 'sync-ticket' },
   });
