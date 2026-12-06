@@ -9,7 +9,7 @@ from analytics.sanitize import CONSUMER_GROUP, STREAM_KEY
 
 ENV = {
     "DATABASE_URL": "postgresql://u:p@db/tint",
-    "JWT_SECRET": "s3cret",
+    "JWT_SECRET": "a3f1c9e07b5d42e8a6c1f0b9d7e3a5c2",
     "REDIS_URL": "redis://redis:6379",
     "ANALYTICS_PORT": "8084",
 }
@@ -99,6 +99,17 @@ def test_main_exits_2_on_missing_configuration(capsys):
     code, _rec = run_main(env={"JWT_SECRET": "x"})
     assert code == 2
     assert "DATABASE_URL" in capsys.readouterr().err
+
+
+def test_main_exits_2_with_an_example_jwt_secret_and_logs_the_reason_not_the_value(capsys):
+    secret = "dev-secret-change-in-prod-0123456789abcdef"
+    code, rec = run_main(env={**ENV, "JWT_SECRET": secret})
+    assert code == 2
+    assert rec.conns == [] and rec.servers == []
+    out, err = capsys.readouterr()
+    assert "JWT_SECRET" in out
+    assert "JWT_SECRET" in err
+    assert secret not in out + err
 
 
 def test_main_exits_1_when_migrations_cannot_run(capsys):

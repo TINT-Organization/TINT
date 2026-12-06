@@ -13,7 +13,7 @@ from fakes import FakeReadRepository, FakeRedis
 from analytics.api import AnalyticsApi, create_server
 from analytics.kpis import HEATMAP_TYPES, KPI_TYPES, TIMELINE_TYPES
 
-SECRET = "test-secret"
+SECRET = "test-secret-0123456789abcdef01234567"  # >= 32 bytes, como exige config
 ISSUER = "tint-identity"
 AUDIENCE = "tint:analytics"
 LEGACY_AUDIENCE = "tint:room"
@@ -159,7 +159,7 @@ def test_missing_or_malformed_authorization_is_401(authorization):
 @pytest.mark.parametrize(
     "bad_token",
     [
-        token(secret="otro-secreto"),
+        token(secret="otro-secreto-0123456789abcdef0123456"),
         token(exp=int(time.time()) - 10),
         token(iss="otro-emisor"),
         token(aud="otra-audiencia"),
