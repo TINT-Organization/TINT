@@ -56,7 +56,7 @@ beforeEach(() => {
 // Una sala borrada (borrado lógico) no se puede sincronizar ni administrar.
 describe('rutas del Canal Sync sobre salas borradas → 410', () => {
   it.each([
-    ['POST', '/api/v1/rooms/room-1/sync-ticket', undefined],
+    ['POST', '/api/v1/rooms/room-1/tickets/sync', undefined],
     ['PUT', '/api/v1/rooms/room-1/media', { mediaKey: 'videos/a.mp4' }],
     ['GET', '/api/v1/rooms/room-1/guests', undefined],
     ['POST', `/api/v1/rooms/room-1/guests/${JTI}/revoke`, undefined],

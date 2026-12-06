@@ -1,17 +1,12 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import jwt from 'jsonwebtoken';
 import {
   issueGuestToken,
-  generateSyncTicket,
   generateHostTicket,
   issueHostServiceTicket,
   issueGuestServiceTicket,
 } from '../src/modules/auth/auth.service.js';
 import { env } from '../src/config/env.js';
-
-afterEach(() => {
-  env.JWT_LEGACY_AUDIENCE = undefined;
-});
 
 describe('issueGuestToken', () => {
   it('emite un guest JWT acotado a la sala con TTL de 4h', () => {
@@ -40,17 +35,14 @@ describe('issueGuestToken', () => {
 });
 
 describe('issueGuestToken · audiencia (ADR 0030)', () => {
-  it('sin JWT_LEGACY_AUDIENCE lleva aud tint:api', () => {
-    expect(issueGuestToken('room-1', 'Ana').payload.aud).toBe('tint:api');
-  });
-
-  it('con JWT_LEGACY_AUDIENCE lleva la audiencia legada (la web vieja lo usa en los WebSocket)', () => {
-    env.JWT_LEGACY_AUDIENCE = 'tint:room';
-    expect(issueGuestToken('room-1', 'Ana').payload.aud).toBe('tint:room');
+  it('lleva siempre aud tint:api (la de identity-api)', () => {
+    const { token, payload } = issueGuestToken('room-1', 'Ana');
+    expect(payload.aud).toBe('tint:api');
+    expect((jwt.decode(token) as any).aud).toBe('tint:api');
   });
 });
 
-describe('generateSyncTicket', () => {
+describe('generateHostTicket', () => {
   const verifyOpts = {
     algorithms: ['HS256'] as jwt.Algorithm[],
     issuer: env.JWT_ISSUER,
@@ -60,14 +52,14 @@ describe('generateSyncTicket', () => {
 
   it('emite un ticket HS256 de host verificable con secreto, issuer y audience', () => {
     const before = Math.floor(Date.now() / 1000);
-    const { token, expiresAt } = generateSyncTicket({ userId: 'user-1', roomId: 'room-9', nick: 'Ana', audience: 'tint:sync' });
+    const { token, expiresAt } = generateHostTicket({ userId: 'user-1', roomId: 'room-9', nick: 'Ana', audience: 'tint:sync' });
     const decoded = jwt.verify(token, env.JWT_SECRET, verifyOpts) as any;
     expect(decoded.sub).toBe('user-1');
     expect(decoded.room_id).toBe('room-9');
     expect(decoded.role).toBe('host');
     expect(decoded.nick).toBe('Ana');
     expect(typeof decoded.jti).toBe('string');
-    expect(env.SYNC_TICKET_TTL_SECONDS).toBe(600);
+    expect(env.SERVICE_TICKET_TTL_SECONDS).toBe(600);
     expect(decoded.exp - decoded.iat).toBe(600);
     expect(Math.abs(decoded.exp - (before + 600))).toBeLessThanOrEqual(2);
     expect(expiresAt).toBeInstanceOf(Date);
@@ -75,26 +67,26 @@ describe('generateSyncTicket', () => {
   });
 
   it('declara alg HS256 en el header', () => {
-    const { token } = generateSyncTicket(input);
+    const { token } = generateHostTicket(input);
     expect(jwt.decode(token, { complete: true })!.header.alg).toBe('HS256');
   });
 
   it('usa "Host" como nick si viene vacío o nulo', () => {
-    const { token } = generateSyncTicket({ ...input, nick: '  ' });
+    const { token } = generateHostTicket({ ...input, nick: '  ' });
     expect((jwt.decode(token) as any).nick).toBe('Host');
-    const { token: t2 } = generateSyncTicket({ ...input, nick: null });
+    const { token: t2 } = generateHostTicket({ ...input, nick: null });
     expect((jwt.decode(t2) as any).nick).toBe('Host');
   });
 
   it('genera un jti único por ticket', () => {
-    const a = jwt.decode(generateSyncTicket(input).token) as any;
-    const b = jwt.decode(generateSyncTicket(input).token) as any;
+    const a = jwt.decode(generateHostTicket(input).token) as any;
+    const b = jwt.decode(generateHostTicket(input).token) as any;
     expect(a.jti).not.toBe(b.jti);
   });
 });
 
-describe('generateHostTicket', () => {
-  it('emite la audiencia pedida con el TTL del sync-ticket', () => {
+describe('generateHostTicket · audiencia y TTL', () => {
+  it('emite la audiencia pedida con SERVICE_TICKET_TTL_SECONDS por defecto', () => {
     const { token, expiresAt } = generateHostTicket({ userId: 'user-1', roomId: 'room-9', nick: 'Ana', audience: 'tint:analytics' });
     const decoded = jwt.verify(token, env.JWT_SECRET, {
       algorithms: ['HS256'],
@@ -102,12 +94,14 @@ describe('generateHostTicket', () => {
       audience: 'tint:analytics',
     }) as any;
     expect(decoded).toMatchObject({ sub: 'user-1', room_id: 'room-9', role: 'host', nick: 'Ana' });
-    expect(decoded.exp - decoded.iat).toBe(env.SYNC_TICKET_TTL_SECONDS);
+    expect(decoded.exp - decoded.iat).toBe(env.SERVICE_TICKET_TTL_SECONDS);
     expect(expiresAt.getTime()).toBe(decoded.exp * 1000);
   });
 
-  it('generateSyncTicket es un alias de generateHostTicket', () => {
-    expect(generateSyncTicket).toBe(generateHostTicket);
+  it('respeta un ttlSeconds explícito', () => {
+    const { token } = generateHostTicket({ userId: 'u', roomId: 'r', nick: 'n', audience: 'tint:sync', ttlSeconds: 30 });
+    const decoded = jwt.decode(token) as any;
+    expect(decoded.exp - decoded.iat).toBe(30);
   });
 });
 
@@ -120,12 +114,6 @@ describe('issueHostServiceTicket (ADR 0030)', () => {
     expect(typeof decoded.jti).toBe('string');
     expect(decoded.exp - decoded.iat).toBe(env.SERVICE_TICKET_TTL_SECONDS);
     expect(expiresAt.getTime()).toBe(decoded.exp * 1000);
-  });
-
-  it('nunca emite la audiencia legada, aunque JWT_LEGACY_AUDIENCE tenga valor', () => {
-    env.JWT_LEGACY_AUDIENCE = 'tint:room';
-    const { token } = issueHostServiceTicket({ userId: 'u', roomId: 'r', nick: 'n' }, 'sync');
-    expect((jwt.decode(token) as any).aud).toBe('tint:sync');
   });
 });
 

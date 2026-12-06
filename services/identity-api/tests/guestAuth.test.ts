@@ -151,17 +151,13 @@ describe('requireRoomGuest', () => {
     expect((await run(ticket)).res.status).toHaveBeenCalledWith(401);
   });
 
-  it('ADR 0030: acepta la audiencia legada solo mientras JWT_LEGACY_AUDIENCE tenga valor', async () => {
+  it('ADR 0030: rechaza la audiencia legada tint:room (401; la transición terminó)', async () => {
     setRevokedKeys();
     const claims = { room_id: 'room-1', role: 'participant', jti: 'x', sub: 's' };
     const legacy = jwt.sign(claims, env.JWT_SECRET, { algorithm: 'HS256', issuer: env.JWT_ISSUER, audience: 'tint:room', expiresIn: 60 });
-    expect((await run(legacy)).res.status).toHaveBeenCalledWith(401);
-    env.JWT_LEGACY_AUDIENCE = 'tint:room';
-    try {
-      expect((await run(legacy)).next).toHaveBeenCalled();
-    } finally {
-      env.JWT_LEGACY_AUDIENCE = undefined;
-    }
+    const { res, next } = await run(legacy);
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(next).not.toHaveBeenCalled();
   });
 
   it('el 403 por otra sala publica access.denied sin actor (el sub del invitado no va a la bitácora)', async () => {

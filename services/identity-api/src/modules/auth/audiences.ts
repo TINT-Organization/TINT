@@ -18,20 +18,6 @@ export function serviceAudience(service: TicketService) {
   return `tint:${service}`;
 }
 
-/**
- * Audiencias que acepta un verificador: la propia y, solo mientras `JWT_LEGACY_AUDIENCE` tenga
- * valor, la legada (transición). Vacía = desactivada: falla cerrado.
- */
-export function acceptedAudiences(primary: string): [string, ...string[]] {
-  const legacy = env.JWT_LEGACY_AUDIENCE;
-  return legacy && legacy !== primary ? [primary, legacy] : [primary];
-}
-
-/** Audiencia de los tokens viejos (guest token, sync-ticket, analytics-ticket) mientras dure la transición. */
-export function legacyAudienceOr(fallback: string) {
-  return env.JWT_LEGACY_AUDIENCE || fallback;
-}
-
 const ANALYTICS_ROUTE = /^\/api\/v1\/rooms\/[^/]+\/(kpis|reactions\/heatmap|timeline)$/;
 
 function isUnder(path: string, base: string) {

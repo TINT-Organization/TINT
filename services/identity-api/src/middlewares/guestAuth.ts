@@ -6,7 +6,6 @@ import { findByJti as findGuestSession, type GuestSession } from '../modules/gue
 import { requireAuthHost } from './auth.js';
 import { requireRoomOwner } from './requireRoomOwner.js';
 import type { GuestTokenPayload } from '../modules/auth/auth.service.js';
-import { acceptedAudiences } from '../modules/auth/audiences.js';
 import { rejectionReason, verifyOwnToken, type RejectionReason } from '../modules/auth/ownToken.js';
 import { auditDenied } from '../modules/audit/audit.events.js';
 import { logger } from '../logging.js';
@@ -47,7 +46,7 @@ function rejectGuest(req: Request, res: Response, reason: RejectionReason, error
 
 /**
  * Exige un guest token HS256 emitido por identity-api para la sala `:id`
- * (audiencia `tint:api`, o la legada mientras dure la transición de ADR 0030) y cuyo `jti` no esté revocado
+ * (audiencia `tint:api`, ADR 0030) y cuyo `jti` no esté revocado
  * (ni `guest_sessions.revoked` en BD ni la clave Redis `token:revoked:{jti}`).
  * Tokens emitidos antes de existir guest_sessions (sin fila) se aceptan si Redis no los marca.
  */
@@ -58,9 +57,9 @@ export async function requireRoomGuest(req: Request, res: Response, next: NextFu
   }
   let payload: GuestTokenPayload;
   try {
-    // Solo la sesión del invitado (`tint:api`, o la legada mientras dure la transición de
-    // ADR 0030): un ticket de servicio no sirve contra identity-api. `exp` obligatorio (escenario 4).
-    payload = verifyOwnToken(token, acceptedAudiences(env.JWT_AUDIENCE)) as GuestTokenPayload;
+    // Solo la sesión del invitado (`tint:api`, ADR 0030): un ticket de servicio no sirve contra
+    // identity-api. `exp` obligatorio (escenario 4).
+    payload = verifyOwnToken(token, env.JWT_AUDIENCE) as GuestTokenPayload;
   } catch (err) {
     return rejectGuest(req, res, rejectionReason(err));
   }

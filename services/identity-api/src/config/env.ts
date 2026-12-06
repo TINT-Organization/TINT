@@ -3,7 +3,7 @@ import { LOG_LEVELS, logger } from '../logging.js';
 
 /** Longitud mínima de `JWT_SECRET` en bytes (HS256: al menos el tamaño del hash). */
 export const MIN_JWT_SECRET_BYTES = 32;
-/** Tope de la vida de los tickets HS256 (sync, analytics y por servicio), en segundos. */
+/** Tope de la vida de los tickets HS256 por servicio, en segundos. */
 export const MAX_TICKET_TTL_SECONDS = 3600;
 /** Fragmentos de los secretos de ejemplo: con uno de ellos, el proceso no arranca. */
 const PLACEHOLDER_SECRET = /change-in-prod|change-me|changeme/i;
@@ -40,12 +40,6 @@ const envSchema = z.object({
   JWT_ISSUER: z.string().default('tint-identity'),
   // Audiencia propia de identity-api (REST y guest token). Cada servicio tiene la suya (ADR 0030).
   JWT_AUDIENCE: z.string().trim().min(1, 'JWT_AUDIENCE no puede estar vacía').default('tint:api'),
-  // Transición de ADR 0030: audiencia legada (`tint:room`) que se acepta además de la propia.
-  // Vacía o sin valor = desactivada (falla cerrado).
-  JWT_LEGACY_AUDIENCE: z.preprocess(
-    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
-    z.string().optional(),
-  ),
   // Sin valor por defecto (escenario 4): vacío, corto o de ejemplo impide el arranque en todo NODE_ENV.
   JWT_SECRET: z.string({ required_error: 'JWT_SECRET es obligatorio (genera uno con `openssl rand -hex 32`)' }).superRefine(
     (value, ctx) => {
@@ -56,9 +50,8 @@ const envSchema = z.object({
   // Vida del guest token: entero positivo de como máximo 24 h (escenario 4).
   GUEST_TOKEN_TTL_HOURS: z.coerce.number().int().positive().max(24).default(4),
   INVITATION_DEFAULT_TTL_HOURS: z.string().default('24'),
-  // Tickets de corta vida (escenario 4): como máximo 1 h.
-  SYNC_TICKET_TTL_SECONDS: z.coerce.number().int().positive().max(MAX_TICKET_TTL_SECONDS).default(600),
-  // Vida de los tickets por servicio de POST /rooms/:id/tickets/:service (ADR 0030).
+  // Vida de los tickets por servicio de POST /rooms/:id/tickets/:service (ADR 0030, escenario 4):
+  // como máximo 1 h.
   SERVICE_TICKET_TTL_SECONDS: z.coerce.number().int().positive().max(MAX_TICKET_TTL_SECONDS).default(600),
   DATABASE_URL: z.string().default('postgres://tint:tint@localhost:5432/tint'),
   REDIS_URL: z.string().default('redis://localhost:6379'),
