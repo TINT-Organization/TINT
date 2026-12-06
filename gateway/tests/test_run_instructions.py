@@ -60,7 +60,8 @@ class RunInstructionsContractTests(unittest.TestCase):
         # Clonado
         self.assertIn("git clone https://github.com/TINTOrganization/TINT.git", section)
         # Configuración de variables
-        self.assertIn("cp .env.example .env", section)
+        # (ADR 0030: la plantilla trae los secretos vacíos y env_sync los genera al azar)
+        self.assertIn("make env-sync", section)
         # Arranque en contenedores
         self.assertIn("docker compose up -d --build", section)
         # Verificación de salud

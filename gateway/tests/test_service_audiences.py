@@ -1,7 +1,8 @@
 """Escenario 4 (ADR 0030): audiencias de los tickets en Compose.
 
-Transición: cada servicio que verifica tickets recibe JWT_LEGACY_AUDIENCE, así los PRs de
-identity-api y de cada servicio se pueden mergear en cualquier orden sin romper la web actual.
+Transición cerrada (paso 3): JWT_LEGACY_AUDIENCE sigue llegando a cada verificador, pero vacía
+por defecto, así un token tint:room se rechaza en todos los servicios (AC5). Con `:-tint:room`
+no se podía desactivar desde .env.
 """
 
 from pathlib import Path
@@ -19,11 +20,12 @@ class ServiceAudienceTransitionTests(unittest.TestCase):
         cls.services = load(ROOT / "docker-compose.yml")["services"]
         cls.env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
 
-    def test_every_verifier_receives_the_legacy_audience(self):
+    def test_legacy_audience_is_disabled_by_default(self):
         for name in VERIFIERS:
             with self.subTest(service=name):
                 env = self.services[name]["environment"]
-                self.assertEqual(env["JWT_LEGACY_AUDIENCE"], "${JWT_LEGACY_AUDIENCE:-tint:room}")
+                self.assertEqual(env["JWT_LEGACY_AUDIENCE"], "${JWT_LEGACY_AUDIENCE:-}")
+        self.assertNotIn("tint:room", (ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
 
     def test_every_verifier_has_its_own_audience(self):
         expected = {
@@ -42,8 +44,16 @@ class ServiceAudienceTransitionTests(unittest.TestCase):
         env = self.services["identity-api"]["environment"]
         self.assertEqual(env["SERVICE_TICKET_TTL_SECONDS"], "${SERVICE_TICKET_TTL_SECONDS:-600}")
 
+    def test_env_example_has_no_shared_audience(self):
+        # Cada servicio recibe su audiencia literal en Compose; una JWT_AUDIENCE global (tint:room)
+        # ya no la lee nadie y solo confunde a los scripts que firman con la del .env.
+        self.assertNotRegex(self.env_example, r"(?m)^JWT_AUDIENCE=")
+        self.assertNotIn("tint:room", self.env_example)
+        command = " ".join(str(part) for part in self.services["env-check"]["command"])
+        self.assertNotIn("JWT_AUDIENCE", command)
+
     def test_new_variables_are_documented_in_env_example(self):
-        self.assertIn("JWT_LEGACY_AUDIENCE=tint:room", self.env_example)
+        self.assertRegex(self.env_example, r"(?m)^JWT_LEGACY_AUDIENCE=$")
         self.assertIn("SERVICE_TICKET_TTL_SECONDS=600", self.env_example)
 
 
