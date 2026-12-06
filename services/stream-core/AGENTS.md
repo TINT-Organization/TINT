@@ -25,7 +25,7 @@ Documento de dominio: [docs/dominio-transmision.md](../../docs/dominio-transmisi
 - ❌ **No transcodifica ni decodifica.** Recibe VP8 y Opus y los reenvía tal cual.
 - ❌ **No escribe `rooms.status`.** Al vencer la gracia llama a `POST /api/v1/internal/rooms/{id}/disable` de identity-api, que es la dueña del estado (ADR 0019).
 - ❌ No lee PostgreSQL. Autoriza con el JWT y Redis.
-- **Audiencia propia** ([ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)): el JWT HS256 de WHIP/WHEP (`/api/v1/stream/...`) debe llevar `aud` `tint:stream` (string o lista; ticket `stream`). Un ticket de otro servicio (`tint:sync`, `tint:voice`, …) es un token inválido más: `401 UNAUTHORIZED`. Durante la transición también se acepta `JWT_LEGACY_AUDIENCE` si tiene valor; vacía queda desactivada (falla cerrado). El cliente de identity-api (`src/identity`) no usa JWT: llama al interno con `X-Internal-Token`.
+- **Audiencia propia** ([ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)): el JWT HS256 de WHIP/WHEP (`/api/v1/stream/...`) debe llevar `aud` `tint:stream` (string o lista de un solo elemento; ticket `stream`). Un ticket de otro servicio (`tint:sync`, `tint:voice`, …) es un token inválido más: `401 UNAUTHORIZED`. Durante la transición también se acepta `JWT_LEGACY_AUDIENCE` si tiene valor; vacía queda desactivada (falla cerrado). El cliente de identity-api (`src/identity`) no usa JWT: llama al interno con `X-Internal-Token`.
 - ❌ Nunca expone el `jti` ni datos de otros viewers.
 - ✅ Lee `room:{id}:sync` **solo** para `REVOKED` y `ROOM_CLOSED`. Publica en `room:{id}:stream` (`STREAM_STARTED`/`STREAM_ENDED`), que consume social-core.
 
@@ -116,7 +116,7 @@ make e2e-stream
 | `STREAM_HOST_GRACE_S` | `60` | Gracia del host (10–300 s). |
 | `REDIS_URL` | — (obligatoria) | Revocación y estado de la sala. |
 | `JWT_SECRET` / `JWT_ISSUER` | — / `tint-identity` | Iguales a los de identity-api. `JWT_SECRET` se recorta y stream-core **no arranca** (sale con `2` y registra el motivo, nunca el valor) si queda vacío, tiene menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas). |
-| `JWT_AUDIENCE` | `tint:stream` | Audiencia propia de stream-core (ADR 0030): `aud` (string o lista) debe contenerla. Compose le da `tint:stream`. Definida pero en blanco: no arranca. |
+| `JWT_AUDIENCE` | `tint:stream` | Audiencia propia de stream-core (ADR 0030): `aud` debe ser ese string o una lista con **un solo** elemento igual (una lista con varias audiencias se rechaza). Compose le da `tint:stream`. Definida pero en blanco: no arranca. |
 | `JWT_LEGACY_AUDIENCE` | vacío | Transición del ADR 0030: si tiene valor (p. ej. `tint:room`, se recorta), también se acepta esa audiencia. Vacía o en blanco = desactivada (falla cerrado). |
 | `ALLOWED_ORIGINS` | `localhost:5173,127.0.0.1:5173` | `host[:puerto]`. En compose viene de `STREAM_ALLOWED_ORIGINS`. |
 | `IDENTITY_API_URL` / `INTERNAL_API_SECRET` | — (obligatorias) | Para `POST /api/v1/internal/rooms/{id}/disable` con `X-Internal-Token`. |
