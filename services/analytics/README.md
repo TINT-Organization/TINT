@@ -396,6 +396,8 @@ Las pruebas unitarias usan dobles (`tests/fakes.py`) para Redis y PostgreSQL. La
 | 500 | Error de programación no controlado (`error interno`; el detalle va al log) |
 | 503 | Redis (revocación) o PostgreSQL no disponibles |
 
+Cada 401/403 de auth se registra como `warn` (`acceso rechazado: motivo=… ruta=… estado=… correlation_id=…`) con el motivo interno, que el cliente no ve; nunca se registra el token ni la contraseña del panel.
+
 **Logs.** `logging` a nivel `INFO` con el formato `%(asctime)s %(levelname)s %(name)s %(message)s`. Cada petición HTTP se registra con la IP, el método, la ruta y el estado, **nunca las cabeceras** (el token va en `Authorization`). Mensajes clave: `migraciones aplicadas: ...`, `analytics consumiendo analytics:events; API en :8084`, `reprocesados N eventos pendientes`, `evento X inválido, se descarta: ...`, `KPIs consolidados de la sala X (razón)`, `consolidadas N salas por periodo de gracia`, `purgados N eventos con más de 90 días`, `usuarios activos (DAU/MAU) recalculados para N días` y `fallo procesando un evento; se reintenta en 5 s`.
 
 **Métricas y salud.** No hay endpoint de métricas; `GET /healthz` (sin token) es la sonda de vida que usa el *healthcheck* de Docker. Para ver el atraso de la ingesta: `XPENDING analytics:events analytics-workers` en Redis.
