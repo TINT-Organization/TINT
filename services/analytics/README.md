@@ -213,7 +213,7 @@ sequenceDiagram
     H->>ID: POST /api/v1/rooms/:id/analytics-ticket (ID token de Firebase, dueño)
     ID-->>H: { token, expiresAt } HS256, role host, room_id, jti, 10 min
     H->>API: GET /api/v1/rooms/:id/kpis (Bearer analytics-ticket)
-    API->>API: jwt.decode HS256, iss, aud ∈ {JWT_AUDIENCE, JWT_LEGACY_AUDIENCE si tiene valor}, exige exp, iss, aud y jti; otra audiencia → 401
+    API->>API: jwt.decode HS256, iss, aud ∈ {JWT_AUDIENCE, JWT_LEGACY_AUDIENCE si tiene valor} (lista solo de un elemento), exige exp, iss, aud y jti; otra audiencia → 401 aunque esté caducado (exp se comprueba después)
     API->>R: EXISTS token:revoked:{jti}
     alt Redis no responde
         API-->>H: 503
@@ -387,7 +387,7 @@ Las pruebas unitarias usan dobles (`tests/fakes.py`) para Redis y PostgreSQL. La
 | Código | Cuándo |
 | :--- | :--- |
 | 400 | `bucket_ms` o `step_s` fuera de rango o no numérico |
-| 401 | Sin token, firma inválida, expirado, sin `jti` o revocado |
+| 401 | Sin token, firma inválida, audiencia ajena o en lista de varias, expirado, sin `jti` o revocado (una audiencia ajena responde `token inválido` aunque esté caducada) |
 | 403 | El rol no es `host` o el `room_id` del token no es el de la ruta |
 | 404 | Ruta desconocida |
 | 405 | Método distinto de `GET` (cabecera `Allow: GET, OPTIONS`) |
