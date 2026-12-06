@@ -211,19 +211,20 @@ describe('eventos de analítica emitidos por las rutas', () => {
   });
 });
 
-describe('POST /rooms/:id/analytics-ticket', () => {
+describe('POST /rooms/:id/tickets/analytics', () => {
   it('403 si no es dueño', async () => {
     vi.mocked(isOwner).mockResolvedValueOnce(false);
-    const res = await request(app).post(`/api/v1/rooms/${ROOM_ID}/analytics-ticket`).send({});
+    const res = await request(app).post(`/api/v1/rooms/${ROOM_ID}/tickets/analytics`).send({});
     expect(res.status).toBe(403);
     expect(res.body.token).toBeUndefined();
   });
 
-  it('emite un ticket HS256 de host con los mismos claims que el sync-ticket', async () => {
-    const res = await request(app).post(`/api/v1/rooms/${ROOM_ID}/analytics-ticket`).send({});
+  it('emite un ticket HS256 de host con aud tint:analytics', async () => {
+    const res = await request(app).post(`/api/v1/rooms/${ROOM_ID}/tickets/analytics`).send({});
     expect(res.status).toBe(200);
     expect(isOwner).toHaveBeenCalledWith(ROOM_ID, 'host-1');
-    expect(new Date(res.body.expiresAt).toISOString()).toBe(res.body.expiresAt);
+    expect(res.body.audience).toBe('tint:analytics');
+    expect(new Date(res.body.expires_at).toISOString()).toBe(res.body.expires_at);
     const decoded = jwt.verify(res.body.token, env.JWT_SECRET, {
       algorithms: ['HS256'],
       issuer: env.JWT_ISSUER,
@@ -231,36 +232,30 @@ describe('POST /rooms/:id/analytics-ticket', () => {
     }) as any;
     expect(decoded).toMatchObject({ sub: 'host-1', room_id: ROOM_ID, role: 'host', nick: 'Ana Pérez' });
     expect(typeof decoded.jti).toBe('string');
-    expect(decoded.exp - decoded.iat).toBe(env.SYNC_TICKET_TTL_SECONDS);
-    expect(decoded.exp * 1000).toBe(new Date(res.body.expiresAt).getTime());
-  });
-
-  it('emite la audiencia legada mientras dure la transición (ADR 0030)', async () => {
-    env.JWT_LEGACY_AUDIENCE = 'tint:room';
-    try {
-      const res = await request(app).post(`/api/v1/rooms/${ROOM_ID}/analytics-ticket`).send({});
-      expect(res.status).toBe(200);
-      expect((jwt.decode(res.body.token) as any).aud).toBe('tint:room');
-    } finally {
-      env.JWT_LEGACY_AUDIENCE = undefined;
-    }
+    expect(decoded.exp - decoded.iat).toBe(env.SERVICE_TICKET_TTL_SECONDS);
+    expect(decoded.exp * 1000).toBe(new Date(res.body.expires_at).getTime());
   });
 
   it('también emite el ticket si la sala está borrada (sus KPIs se siguen consultando)', async () => {
     vi.mocked(findById).mockResolvedValue(deletedRoom as any);
-    const res = await request(app).post(`/api/v1/rooms/${ROOM_ID}/analytics-ticket`).send({});
+    const res = await request(app).post(`/api/v1/rooms/${ROOM_ID}/tickets/analytics`).send({});
     expect(res.status).toBe(200);
     expect(typeof res.body.token).toBe('string');
   });
 
-  it('el sync-ticket sigue respondiendo 410 para una sala borrada', async () => {
+  it('el ticket de sync sigue respondiendo 410 para una sala borrada', async () => {
     vi.mocked(findById).mockResolvedValue(deletedRoom as any);
-    const res = await request(app).post(`/api/v1/rooms/${ROOM_ID}/sync-ticket`).send({});
+    const res = await request(app).post(`/api/v1/rooms/${ROOM_ID}/tickets/sync`).send({});
     expect(res.status).toBe(410);
   });
 
+  it('POST /rooms/:id/analytics-ticket ya no existe (404, ADR 0030 paso 3)', async () => {
+    const res = await request(app).post(`/api/v1/rooms/${ROOM_ID}/analytics-ticket`).send({});
+    expect(res.status).toBe(404);
+  });
+
   it('no publica eventos de analítica', async () => {
-    await request(app).post(`/api/v1/rooms/${ROOM_ID}/analytics-ticket`).send({});
+    await request(app).post(`/api/v1/rooms/${ROOM_ID}/tickets/analytics`).send({});
     expect(events()).toHaveLength(0);
   });
 });

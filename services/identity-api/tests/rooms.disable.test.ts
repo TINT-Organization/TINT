@@ -11,7 +11,7 @@
  *   Si falla alguno de los tres primeros: 503 y la sala sigue `active` (el reintento repite todo).
  * - `reason` es `host_ended` (end) o `grace_expired` (interno), igual en ROOM_CLOSED y en analítica.
  * - Una sala `disabled` responde `410 {error:'Disabled'}` al unirse, al reproducir y en
- *   `requireActiveRoom`; el analytics-ticket sigue disponible y reactivar responde 409.
+ *   `requireActiveRoom`; los tickets de social y analytics siguen disponibles y reactivar responde 409.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
@@ -499,31 +499,40 @@ describe('sala deshabilitada (HU-LIVE-09)', () => {
     expect(res.body).toEqual({ error: 'Disabled' });
   });
 
-  // HU-LIVE-09 AC3: el host lee el historial de chat (social-core exige un HS256 de host).
-  // Los WS siguen cerrando con 4010 por room:{id}:closed, así que el ticket no reabre nada en vivo.
-  it('HU-LIVE-09 AC3: POST /rooms/:id/sync-ticket sigue emitiendo el ticket del dueño con la sala deshabilitada', async () => {
-    const res = await request(app).post('/api/v1/rooms/room-1/sync-ticket').send({});
+  // HU-LIVE-09 AC3: el host lee el historial de chat (social-core exige un HS256 de host con
+  // aud tint:social). Los WS siguen cerrando con 4010 por room:{id}:closed, así que el ticket no
+  // reabre nada en vivo.
+  it('HU-LIVE-09 AC3: POST /rooms/:id/tickets/social sigue emitiendo el ticket del dueño con la sala deshabilitada', async () => {
+    const res = await request(app).post('/api/v1/rooms/room-1/tickets/social').send({});
 
     expect(res.status).toBe(200);
     expect(typeof res.body.token).toBe('string');
+    expect(res.body.audience).toBe('tint:social');
   });
 
-  it('HU-LIVE-09 AC3: el sync-ticket de una sala deshabilitada exige ser el dueño (403)', async () => {
+  it('HU-LIVE-09 AC3: el ticket de social de una sala deshabilitada exige ser el dueño (403)', async () => {
     vi.mocked(isOwner).mockResolvedValue(false);
 
-    const res = await request(app).post('/api/v1/rooms/room-1/sync-ticket').send({});
+    const res = await request(app).post('/api/v1/rooms/room-1/tickets/social').send({});
 
     expect(res.status).toBe(403);
+  });
+
+  it('ADR 0019: con la sala deshabilitada el ticket de sync responde 410 Disabled (no reabre nada en vivo)', async () => {
+    const res = await request(app).post('/api/v1/rooms/room-1/tickets/sync').send({});
+
+    expect(res.status).toBe(410);
+    expect(res.body).toEqual({ error: 'Disabled' });
   });
 
   it.each([
     ['borrada', { ...liveRoom, status: 'deleted' }, 410, { error: 'Deleted' }],
     ['inexistente', null, 404, { error: 'Not found' }],
     ['con status desconocido (falla cerrado)', { ...liveRoom, status: 'otro' }, 410, { error: 'Disabled' }],
-  ])('POST /rooms/:id/sync-ticket con la sala %s no emite ticket', async (_name, room, status, body) => {
+  ])('POST /rooms/:id/tickets/social con la sala %s no emite ticket', async (_name, room, status, body) => {
     vi.mocked(findById).mockResolvedValue(room as any);
 
-    const res = await request(app).post('/api/v1/rooms/room-1/sync-ticket').send({});
+    const res = await request(app).post('/api/v1/rooms/room-1/tickets/social').send({});
 
     expect(res.status).toBe(status);
     expect(res.body).toEqual(body);
@@ -544,8 +553,8 @@ describe('sala deshabilitada (HU-LIVE-09)', () => {
   });
 
   // Guarda de no regresión (verde hoy a propósito): el resumen sigue legible tras deshabilitar.
-  it('HU-LIVE-09 AC3: POST /rooms/:id/analytics-ticket sigue respondiendo 200 para una sala deshabilitada', async () => {
-    const res = await request(app).post('/api/v1/rooms/room-1/analytics-ticket').send({});
+  it('HU-LIVE-09 AC3: POST /rooms/:id/tickets/analytics sigue respondiendo 200 para una sala deshabilitada', async () => {
+    const res = await request(app).post('/api/v1/rooms/room-1/tickets/analytics').send({});
 
     expect(res.status).toBe(200);
     expect(typeof res.body.token).toBe('string');

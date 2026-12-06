@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { isTokenRevoked } from '../modules/tokens/revocation.js';
-import { acceptedAudiences, audienceForRoute, normalizeRoutePath } from '../modules/auth/audiences.js';
+import { audienceForRoute, normalizeRoutePath } from '../modules/auth/audiences.js';
 import { rejectionReason, verifyOwnToken, type RejectionReason } from '../modules/auth/ownToken.js';
 import { auditDenied } from '../modules/audit/audit.events.js';
 import { logger } from '../logging.js';
@@ -34,7 +34,7 @@ function websocketToken(req: Request) {
 
 /** Firma, emisor, audiencia y `exp` de un HS256 propio. La audiencia es la de la ruta (ADR 0030). */
 function verifyRouteToken(token: string, audience: string, ignoreExpiration = false) {
-  return verifyOwnToken(token, acceptedAudiences(audience), ignoreExpiration);
+  return verifyOwnToken(token, audience, ignoreExpiration);
 }
 
 /** Lo que se registra de una petición rechazada: nunca el token ni la query. */
@@ -106,8 +106,7 @@ function forwardTokenIdentity(res: Response, payload: jwt.JwtPayload) {
 
 /**
  * `forward_auth` de Caddy. La audiencia esperada sale de la ruta original (`X-Forwarded-Uri`,
- * ADR 0030): un ticket de un servicio no abre otro, y la legada (`JWT_LEGACY_AUDIENCE`) solo se
- * acepta mientras tenga valor.
+ * ADR 0030): un ticket de un servicio no abre otro, ni a identity-api.
  */
 export async function centralTokenCheck(req: Request, res: Response, next: NextFunction) {
   const uri = forwardedUri(req);

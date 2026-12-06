@@ -229,19 +229,27 @@ describe('rutas v1', () => {
     expect(res.status).toBe(200);
   });
 
-  it('POST /rooms/:id/sync-ticket 403 si no es dueño', async () => {
+  it.each(['sync-ticket', 'analytics-ticket'])('POST /rooms/:id/%s ya no existe (404, ADR 0030 paso 3)', async (path) => {
+    vi.mocked(isOwner).mockResolvedValue(true);
+    const res = await request(app).post(`/api/v1/rooms/room-1/${path}`).send({});
+    expect(res.status).toBe(404);
+    expect(res.body.token).toBeUndefined();
+  });
+
+  it('POST /rooms/:id/tickets/sync 403 si no es dueño', async () => {
     vi.mocked(isOwner).mockResolvedValueOnce(false);
-    const res = await request(app).post('/api/v1/rooms/room-1/sync-ticket').send({});
+    const res = await request(app).post('/api/v1/rooms/room-1/tickets/sync').send({});
     expect(res.status).toBe(403);
   });
 
-  it('POST /rooms/:id/sync-ticket emite ticket HS256 de host si es dueño', async () => {
+  it('POST /rooms/:id/tickets/sync emite ticket HS256 de host si es dueño', async () => {
     vi.mocked(isOwner).mockResolvedValueOnce(true);
-    const res = await request(app).post('/api/v1/rooms/room-1/sync-ticket').send({});
+    const res = await request(app).post('/api/v1/rooms/room-1/tickets/sync').send({});
     expect(res.status).toBe(200);
     expect(isOwner).toHaveBeenCalledWith('room-1', 'host-1');
     expect(typeof res.body.token).toBe('string');
-    expect(new Date(res.body.expiresAt).toISOString()).toBe(res.body.expiresAt);
+    expect(new Date(res.body.expires_at).toISOString()).toBe(res.body.expires_at);
+    expect(res.body.audience).toBe('tint:sync');
     const decoded = jwt.verify(res.body.token, env.JWT_SECRET, {
       algorithms: ['HS256'],
       issuer: env.JWT_ISSUER,
@@ -251,35 +259,24 @@ describe('rutas v1', () => {
     expect(decoded.room_id).toBe('room-1');
     expect(decoded.role).toBe('host');
     expect(decoded.nick).toBe('Host');
-    expect(decoded.exp * 1000).toBe(new Date(res.body.expiresAt).getTime());
+    expect(decoded.exp * 1000).toBe(new Date(res.body.expires_at).getTime());
   });
 
-  it('POST /rooms/:id/sync-ticket emite la audiencia legada mientras dure la transición (ADR 0030)', async () => {
-    vi.mocked(isOwner).mockResolvedValueOnce(true);
-    env.JWT_LEGACY_AUDIENCE = 'tint:room';
-    try {
-      const res = await request(app).post('/api/v1/rooms/room-1/sync-ticket').send({});
-      expect(res.status).toBe(200);
-      expect((jwt.decode(res.body.token) as any).aud).toBe('tint:room');
-    } finally {
-      env.JWT_LEGACY_AUDIENCE = undefined;
-    }
-  });
 
-  it('POST /rooms/:id/sync-ticket sin displayName usa solo la parte local del email (nunca el email completo)', async () => {
+  it('POST /rooms/:id/tickets/sync sin displayName usa solo la parte local del email (nunca el email completo)', async () => {
     authUser.override = { displayName: null, email: 'ana.perez@correo.com' };
     vi.mocked(isOwner).mockResolvedValueOnce(true);
-    const res = await request(app).post('/api/v1/rooms/room-1/sync-ticket').send({});
+    const res = await request(app).post('/api/v1/rooms/room-1/tickets/sync').send({});
     expect(res.status).toBe(200);
     const nick = (jwt.decode(res.body.token) as any).nick;
     expect(nick).toBe('ana.perez');
     expect(res.body.token).not.toContain('correo.com');
   });
 
-  it('POST /rooms/:id/sync-ticket usa "Host" si no hay displayName ni email', async () => {
+  it('POST /rooms/:id/tickets/sync usa "Host" si no hay displayName ni email', async () => {
     authUser.override = { displayName: '', email: null };
     vi.mocked(isOwner).mockResolvedValueOnce(true);
-    const res = await request(app).post('/api/v1/rooms/room-1/sync-ticket').send({});
+    const res = await request(app).post('/api/v1/rooms/room-1/tickets/sync').send({});
     expect((jwt.decode(res.body.token) as any).nick).toBe('Host');
   });
 

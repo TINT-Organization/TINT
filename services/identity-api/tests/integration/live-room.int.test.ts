@@ -42,6 +42,15 @@ describe.skipIf(!RUN)('sala en vivo de punta a punta', () => {
     ({ getRedisClient: redis } = await import('../../src/modules/tokens/revocation.js'));
   });
 
+  /**
+   * Ticket de un solo servicio (ADR 0030): el host sin `Authorization` (ID token simulado), el
+   * invitado con su guest token (`tint:api`, que ya no abre los WebSocket por sí solo).
+   */
+  async function serviceTicket(roomId: string, service: 'sync' | 'social', guestToken?: string): Promise<string> {
+    const req = request(app).post(`/api/v1/rooms/${roomId}/tickets/${service}`);
+    return (await (guestToken ? req.set('Authorization', `Bearer ${guestToken}`) : req)).body.token;
+  }
+
   afterAll(async () => {
     const { pool } = await import('../../src/db/client.js');
     await pool.end();
@@ -61,7 +70,7 @@ describe.skipIf(!RUN)('sala en vivo de punta a punta', () => {
 
     // Otro host no puede operar la sala A.
     for (const [m, p] of [
-      ['post', `/rooms/${a.room.id}/sync-ticket`],
+      ['post', `/rooms/${a.room.id}/tickets/sync`],
       ['get', `/rooms/${a.room.id}/guests`],
       ['post', `/rooms/${a.room.id}/media/uploads`],
       ['get', `/rooms/${a.room.id}`],
@@ -73,11 +82,15 @@ describe.skipIf(!RUN)('sala en vivo de punta a punta', () => {
     // El invitado de A no puede pedir el playback de B.
     const pb = await request(app).get(`/api/v1/rooms/${b.room.id}/playback`).set('Authorization', `Bearer ${guestA}`);
     if (![401, 403].includes(pb.status)) note(`AUTHZ: invitado de A lee playback de B → ${pb.status}`);
-    // El token de invitado de A no abre el canal de B.
-    const cross = await tryOpen(`${SYNC}?room_id=${b.room.id}&token=${guestA}`);
-    if (cross.opened) note('AUTHZ: guest token de A abre /ws/sync de B');
-    const crossSocial = await tryOpen(`${SOCIAL}?room_id=${b.room.id}&token=${guestA}`);
-    if (crossSocial.opened) note('AUTHZ: guest token de A abre /ws/social de B');
+    // Los tickets del invitado de A no abren el canal de B.
+    const syncA = await serviceTicket(a.room.id, 'sync', guestA);
+    const socialA = await serviceTicket(a.room.id, 'social', guestA);
+    const cross = await tryOpen(`${SYNC}?room_id=${b.room.id}&token=${syncA}`);
+    if (cross.opened) note('AUTHZ: ticket de sync de A abre /ws/sync de B');
+    const crossSocial = await tryOpen(`${SOCIAL}?room_id=${b.room.id}&token=${socialA}`);
+    if (crossSocial.opened) note('AUTHZ: ticket de social de A abre /ws/social de B');
+    // El guest token (aud tint:api) no abre ningún WebSocket (ADR 0030).
+    if ((await tryOpen(`${SYNC}?room_id=${a.room.id}&token=${guestA}`)).opened) note('AUTHZ: guest token tint:api abre /ws/sync');
     // Un ID token de Firebase con firma inventada no abre el chat (suplantación).
     const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
     const now = Math.floor(Date.now() / 1000);
@@ -93,8 +106,8 @@ describe.skipIf(!RUN)('sala en vivo de punta a punta', () => {
     if (badId.status >= 500) note(`GET /rooms/no-es-uuid → ${badId.status}`);
     const badPb = await request(app).get('/api/v1/rooms/no-es-uuid/playback').set('Authorization', `Bearer ${guestA}`);
     if (badPb.status >= 500) note(`GET /rooms/no-es-uuid/playback → ${badPb.status}`);
-    const badTicket = await request(app).post('/api/v1/rooms/no-es-uuid/sync-ticket');
-    if (badTicket.status >= 500) note(`POST /rooms/no-es-uuid/sync-ticket → ${badTicket.status}`);
+    const badTicket = await request(app).post('/api/v1/rooms/no-es-uuid/tickets/sync');
+    if (badTicket.status >= 500) note(`POST /rooms/no-es-uuid/tickets/sync → ${badTicket.status}`);
   });
 
   it('sala en vivo: sync, chat, reacciones, revocación y borrado', async () => {
@@ -102,10 +115,14 @@ describe.skipIf(!RUN)('sala en vivo de punta a punta', () => {
     const roomId = created.room.id;
     const g1 = (await request(app).post('/api/v1/invitations/claim').send({ code: created.invitation.code, nick: 'Ana' })).body;
     const g2 = (await request(app).post('/api/v1/invitations/claim').send({ code: created.invitation.code, nick: 'Beto' })).body;
-    const ticket = (await request(app).post(`/api/v1/rooms/${roomId}/sync-ticket`)).body.token;
+    const ticket = await serviceTicket(roomId, 'sync');
+    const sync1 = await serviceTicket(roomId, 'sync', g1.token);
+    const sync2 = await serviceTicket(roomId, 'sync', g2.token);
+    const social1 = await serviceTicket(roomId, 'social', g1.token);
+    const social2 = await serviceTicket(roomId, 'social', g2.token);
 
     const host = await open(`${SYNC}?room_id=${roomId}&token=${ticket}`, roomId, true);
-    const a = await open(`${SYNC}?room_id=${roomId}&token=${g1.token}`, roomId, true);
+    const a = await open(`${SYNC}?room_id=${roomId}&token=${sync1}`, roomId, true);
     const st = await a.next('STATE');
     if (st.online !== true) note(`sync: invitado ve host online=${st.online} con host conectado`);
 
@@ -120,13 +137,13 @@ describe.skipIf(!RUN)('sala en vivo de punta a punta', () => {
     const play = await a.next('PLAY');
     if (play.status !== 'playing') note(`sync: PLAY status=${play.status}`);
     // Un invitado que se une tarde ve el estado actual.
-    const late = await open(`${SYNC}?room_id=${roomId}&token=${g2.token}`, roomId, true);
+    const late = await open(`${SYNC}?room_id=${roomId}&token=${sync2}`, roomId, true);
     const lateSt = await late.next('STATE');
     if (lateSt.status !== 'playing' || lateSt.rate !== 1.5) note(`sync: STATE tardío = ${JSON.stringify(lateSt)}`);
 
-    // Chat y reacciones por social-core (con guest tokens).
-    const sa = await open(`${SOCIAL}?room_id=${roomId}&token=${g1.token}`, roomId, false);
-    const sb = await open(`${SOCIAL}?room_id=${roomId}&token=${g2.token}`, roomId, false);
+    // Chat y reacciones por social-core (con los tickets de social de los invitados).
+    const sa = await open(`${SOCIAL}?room_id=${roomId}&token=${social1}`, roomId, false);
+    const sb = await open(`${SOCIAL}?room_id=${roomId}&token=${social2}`, roomId, false);
     sa.send({ type: 'chat_send', text: 'hola' });
     const chat = await sb.next('chat_message').catch(() => null);
     if (!chat || chat.text !== 'hola' || chat.nick !== 'Ana') note(`social: chat no llega bien (${JSON.stringify(chat)})`);
@@ -138,7 +155,7 @@ describe.skipIf(!RUN)('sala en vivo de punta a punta', () => {
     const skew = await sb.next('chat_message').catch(() => null);
     if (!skew || skew.text !== 'adelantado') note('social: con el reloj adelantado el chat se descarta');
     // Historial para quien entra después.
-    const sc = await open(`${SOCIAL}?room_id=${roomId}&token=${g2.token}`, roomId, false);
+    const sc = await open(`${SOCIAL}?room_id=${roomId}&token=${social2}`, roomId, false);
     const hist = await sc.next('history').catch(() => null);
     if (!hist) note('social: no se envía history al entrar');
     sc.close();
@@ -153,13 +170,16 @@ describe.skipIf(!RUN)('sala en vivo de punta a punta', () => {
     if (rv.status !== 200) note(`revoke → ${rv.status}`);
     const code = await a.closed(5000);
     if (code !== 4001) note(`sync: revocado cerró con ${code}`);
-    const again = await tryOpen(`${SYNC}?room_id=${roomId}&token=${g1.token}`);
+    // Los tickets heredan el jti de la sesión: revocarla los revoca también.
+    const again = await tryOpen(`${SYNC}?room_id=${roomId}&token=${sync1}`);
     if (again.opened) note('sync: revocado puede reconectar');
+    const newTicket = await request(app).post(`/api/v1/rooms/${roomId}/tickets/sync`).set('Authorization', `Bearer ${g1.token}`);
+    if (newTicket.status === 200) note('identity-api: invitado revocado sigue obteniendo tickets');
     const pbRev = await request(app).get(`/api/v1/rooms/${roomId}/playback`).set('Authorization', `Bearer ${g1.token}`);
     if (pbRev.status === 200) note('identity-api: invitado revocado sigue obteniendo playback (URL firmada)');
     const socialClosed = await sa.closed(3000);
     if (socialClosed === null) note('social: el invitado revocado sigue conectado al chat');
-    const socialAgain = await tryOpen(`${SOCIAL}?room_id=${roomId}&token=${g1.token}`);
+    const socialAgain = await tryOpen(`${SOCIAL}?room_id=${roomId}&token=${social1}`);
     if (socialAgain.opened) note('social: el invitado revocado puede reconectar al chat');
 
     // Borrar la sala: ¿se cortan las sesiones vivas y los nuevos accesos?
@@ -170,9 +190,9 @@ describe.skipIf(!RUN)('sala en vivo de punta a punta', () => {
     if (![401, 410].includes(pbDel.status)) note(`playback tras borrar → ${pbDel.status}`);
     const lateClosed = await late.closed(3000);
     if (lateClosed === null) note('sync: tras borrar la sala los invitados siguen conectados');
-    const reopen = await tryOpen(`${SYNC}?room_id=${roomId}&token=${g2.token}`);
+    const reopen = await tryOpen(`${SYNC}?room_id=${roomId}&token=${sync2}`);
     if (reopen.opened) note('sync: tras borrar la sala un invitado puede volver a abrir /ws/sync');
-    const sreopen = await tryOpen(`${SOCIAL}?room_id=${roomId}&token=${g2.token}`);
+    const sreopen = await tryOpen(`${SOCIAL}?room_id=${roomId}&token=${social2}`);
     if (sreopen.opened) note('social: tras borrar la sala un invitado puede volver a abrir el chat');
     const claimDel = await request(app).post('/api/v1/invitations/claim').send({ code: created.invitation.code, nick: 'X' });
     if (claimDel.status !== 410) note(`claim tras borrar → ${claimDel.status}`);

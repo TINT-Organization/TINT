@@ -205,8 +205,8 @@ sequenceDiagram
 
     rect rgb(50, 35, 20)
     Note over H,SC: 3 · Sala en vivo
-    W->>ID: POST /rooms/:id/sync-ticket
-    ID-->>W: ticket HS256 (role host)
+    W->>ID: POST /rooms/:id/tickets/sync
+    ID-->>W: ticket HS256 (aud tint:sync, role host)
     W->>SC: WebSocket /ws/sync (ticket)
     SC->>R: Init sync_state · presencia
     SC-->>W: STATE {can_control: true}
@@ -215,13 +215,15 @@ sequenceDiagram
     A->>W: Abre /invite/:code y escribe su apodo
     W->>ID: POST /invitations/claim
     ID->>PG: INSERT guest_sessions
-    ID-->>W: guest token (role participant)
+    ID-->>W: guest token (aud tint:api, role participant)
     W->>ID: GET /rooms/:id/playback
     ID-->>W: URL GET firmada + status + ambilightUrl
     W->>MI: GET vídeo (streaming)
-    W->>SC: WebSocket /ws/sync (guest token)
+    W->>ID: POST /rooms/:id/tickets/sync y /tickets/social (guest token)
+    ID-->>W: tickets HS256 (aud tint:sync, tint:social; mismo jti)
+    W->>SC: WebSocket /ws/sync (ticket sync)
     SC-->>W: STATE {media_id, posición, can_control: false}
-    W->>SO: WebSocket /ws/social
+    W->>SO: WebSocket /ws/social (ticket social)
     end
 
     rect rgb(45, 25, 45)
@@ -305,10 +307,10 @@ flowchart LR
 
 | Rol | Quién es | Cómo se autentica | Qué puede hacer |
 | :--- | :--- | :--- | :--- |
-| **Host** | Usuario registrado, dueño de la sala | Google vía Firebase (ID token RS256) + *sync-ticket* HS256 para el Canal Sync | Crear, renombrar y borrar salas; invitar; subir y asignar el vídeo; controlar la reproducción; retirar invitados |
+| **Host** | Usuario registrado, dueño de la sala | Google vía Firebase (ID token RS256) + un *ticket* HS256 por servicio (`POST /rooms/:id/tickets/:service`, 10 min, audiencia `tint:<servicio>`; [ADR 0030](docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)) | Crear, renombrar y borrar salas; invitar; subir y asignar el vídeo; controlar la reproducción; retirar invitados |
 | **Cohost** | Usuario registrado con permiso de control | *Previsto:* sync-core ya acepta `role: cohost`, pero aún no se emite | Controlar la reproducción |
-| **Invitado** | Anónimo, con un apodo | *Guest token* HS256 (4 h) al reclamar `/invite/:code` | Ver la sala sincronizada y chatear |
-| **Invitado con control delegado** | Un invitado elegido por sync-core si el Host no vuelve en 5 min | Su mismo guest token | Controlar la reproducción hasta que vuelva el Host |
+| **Invitado** | Anónimo, con un apodo | *Guest token* HS256 (4 h, `aud tint:api`) al reclamar `/invite/:code`; con él pide sus tickets `sync`, `social`, `voice` y `stream` | Ver la sala sincronizada y chatear |
+| **Invitado con control delegado** | Un invitado elegido por sync-core si el Host no vuelve en 5 min | Sus mismos tickets | Controlar la reproducción hasta que vuelva el Host |
 
 Esquemas de tokens, matriz de permisos y flujos de login, invitación y retiro en **[docs/usuarios-e-identidad.md](docs/usuarios-e-identidad.md)**. El modelo de datos completo está en el [ERD al final](#️-modelo-de-datos-erd).
 

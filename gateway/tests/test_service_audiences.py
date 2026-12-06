@@ -1,8 +1,8 @@
 """Escenario 4 (ADR 0030): audiencias de los tickets en Compose.
 
-Transición cerrada (paso 3): JWT_LEGACY_AUDIENCE sigue llegando a cada verificador, pero vacía
-por defecto, así un token tint:room se rechaza en todos los servicios (AC5). Con `:-tint:room`
-no se podía desactivar desde .env.
+Transición cerrada: ningún verificador recibe JWT_LEGACY_AUDIENCE (los servicios ya no la leen),
+así un token tint:room se rechaza en todos (AC5). social-core tampoco recibe FIREBASE_PROJECT_ID:
+ya no acepta ID tokens de Firebase; solo identity-api los verifica.
 """
 
 from pathlib import Path
@@ -20,12 +20,23 @@ class ServiceAudienceTransitionTests(unittest.TestCase):
         cls.services = load(ROOT / "docker-compose.yml")["services"]
         cls.env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
 
-    def test_legacy_audience_is_disabled_by_default(self):
+    def test_no_verifier_receives_a_legacy_audience(self):
         for name in VERIFIERS:
             with self.subTest(service=name):
                 env = self.services[name]["environment"]
-                self.assertEqual(env["JWT_LEGACY_AUDIENCE"], "${JWT_LEGACY_AUDIENCE:-}")
-        self.assertNotIn("tint:room", (ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+                self.assertNotIn("JWT_LEGACY_AUDIENCE", env)
+        for compose in ("docker-compose.yml", "docker-compose.production.yml"):
+            text = (ROOT / compose).read_text(encoding="utf-8")
+            self.assertNotIn("tint:room", text)
+            self.assertNotIn("JWT_LEGACY_AUDIENCE", text)
+
+    def test_identity_api_has_no_sync_ticket_ttl(self):
+        self.assertNotIn("SYNC_TICKET_TTL_SECONDS", self.services["identity-api"]["environment"])
+        self.assertNotRegex(self.env_example, r"(?m)^SYNC_TICKET_TTL_SECONDS=")
+
+    def test_only_identity_api_verifies_firebase_tokens(self):
+        self.assertNotIn("FIREBASE_PROJECT_ID", self.services["social-core"]["environment"])
+        self.assertIn("FIREBASE_PROJECT_ID", self.services["identity-api"]["environment"])
 
     def test_every_verifier_has_its_own_audience(self):
         expected = {
@@ -52,8 +63,8 @@ class ServiceAudienceTransitionTests(unittest.TestCase):
         command = " ".join(str(part) for part in self.services["env-check"]["command"])
         self.assertNotIn("JWT_AUDIENCE", command)
 
-    def test_new_variables_are_documented_in_env_example(self):
-        self.assertRegex(self.env_example, r"(?m)^JWT_LEGACY_AUDIENCE=$")
+    def test_env_example_documents_ticket_ttl_without_legacy_audience(self):
+        self.assertNotIn("JWT_LEGACY_AUDIENCE", self.env_example)
         self.assertIn("SERVICE_TICKET_TTL_SECONDS=600", self.env_example)
 
 

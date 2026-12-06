@@ -50,7 +50,7 @@ flowchart LR
 
 ## 3. API WHIP/WHEP (`/api/v1/stream`)
 
-Para todas las rutas: `Authorization: Bearer <ticket de host | guest token>` (HS256, `iss`, `aud`, `exp`, `room_id`), `EXISTS token:revoked:{jti}` con falla cerrado, y los errores en JSON `{error, message}`.
+Para todas las rutas: `Authorization: Bearer <ticket stream>` (HS256, `iss`, `aud = tint:stream`, `exp`, `room_id`; el host y el invitado lo piden en `POST /api/v1/rooms/{id}/tickets/stream`, [ADR 0030](adr/0030-tickets-por-servicio-minimo-privilegio.md); el guest token o un ticket de otro servicio → `401`), `EXISTS token:revoked:{jti}` con falla cerrado, y los errores en JSON `{error, message}`.
 
 | Método y ruta | Quién | Cuerpo | Éxito |
 | :--- | :--- | :--- | :--- |
@@ -174,7 +174,7 @@ Los consumidores son **idempotentes**: un `ROOM_CLOSED` repetido no hace nada nu
 | `POST /invitations/claim`, `GET /rooms/{id}/playback`, `PATCH /rooms/{id}`, `POST /rooms/{id}/invitations` y las rutas con `requireActiveRoom` | — | `410 Disabled` |
 | `POST /invitations/claim` (sala activa) | `200 {token, roomId, nick, roomTitle, roomKind}`; `roomKind ∈ watch, live` decide si la web abre `/watch/:id` o `/live/:id` | — |
 | `POST /events/start {title, kind?}` | `kind:'live'` registra stream-core (no sync-core) y escribe `room:{id}:kind=live` (24 h); `sessions = {stream, social, analytics}` | `503` con compensación |
-| `POST /rooms/{id}/sync-ticket` y `POST /rooms/{id}/analytics-ticket` | Siguen emitiéndose al dueño con la sala `disabled` (para leer el chat y los KPIs); los WebSocket igual cierran con `4010` | `410 Deleted` |
+| `POST /rooms/{id}/tickets/social` y `POST /rooms/{id}/tickets/analytics` | Siguen emitiéndose al dueño con la sala `disabled` (para leer el chat y los KPIs); los WebSocket igual cierran con `4010`. Los demás tickets (`sync`, `voice`, `stream`, y cualquiera para el invitado) → `410 {error:"Disabled"}` | `410 Deleted` (`analytics` se emite también con la sala borrada) |
 
 El evento de analítica `room_closed` lleva `user_id` (uid del host) solo con `host_ended`; con `grace_expired` no hay usuario.
 
@@ -183,13 +183,13 @@ El evento de analítica `room_closed` lleva `user_id` (uid del host) solo con `h
 **social-core**
 
 ```jsonc
-// C → S, solo host o cohost (sync-ticket). Abre ya una trivia programada que aún no salió.
+// C → S, solo host o cohost (ticket `social`). Abre ya una trivia programada que aún no salió.
 {"event_id":"<uuid>","type":"trivia_launch_now","trivia_id":"t1"}
 // S → sala: el trivia_question habitual (opens_at_ms = ahora); al host: trivia_schedule_state actualizado.
 // Errores: FORBIDDEN (no es host/cohost), TRIVIA_NOT_FOUND, TRIVIA_CLOSED (ya salió), UNAVAILABLE (sin Redis).
 ```
 
-`GET /api/v1/social/rooms/{id}/chat` (sync-ticket de host o cohost de esa sala; también con la sala deshabilitada):
+`GET /api/v1/social/rooms/{id}/chat` (ticket `social` de host o cohost de esa sala; también con la sala deshabilitada):
 
 ```jsonc
 200 {"room_id":"r1","messages":[ /* objetos chat_message idénticos a los del WebSocket, del más antiguo al más nuevo, máx. 100 (el WebSocket entrega los 50 más recientes) */ ]}
@@ -292,7 +292,7 @@ Las demás pruebas:
 - **E2E** (`make e2e-stream`, local, fuera de CI; `services/stream-core/e2e/`): Chromium (`minlag/mermaid-cli`) como host y dos viewers, en modo `normal` y `relay`.
   - **Entorno propio y aislado** (`--network host`): Redis en `:16390`, stream-core de este árbol en `:18086` (UDP `:18087`, `STREAM_HOST_GRACE_S=10`, candidato en la IP de la LAN), la web compilada contra él en `:15173` y coturn (si no hay uno en `:3478`). Al terminar borra sus contenedores.
   - **Web real:** host y viewers usan `/live/:id` y el hook `useLiveStream`: 2 WHIP, simulcast `l`/`m`/`h`, DataChannel `negotiated:true,id:0`, compositor, mezclador y WHEP. Lo único que se sustituye es la fuente: `getDisplayMedia` devuelve un canvas con `Date.now()` codificado en bloques blanco y negro (y su complemento, para descartar lecturas corruptas) y un tono como audio del PC.
-  - **identity-api es un stub HTTP** del script. Responde a la web: sala `live` y un sync-ticket de host firmado con `JWT_SECRET`, sin Firebase. También registra el `POST …/internal/rooms/{id}/disable` de stream-core.
+  - **identity-api es un stub HTTP** del script. Responde a la web: sala `live` y un ticket de host (`aud tint:stream`) firmado con `JWT_SECRET`, sin Firebase. También registra el `POST …/internal/rooms/{id}/disable` de stream-core.
   - **Qué comprueba:** S1 (3 `outbound-rtp` en Chrome y 3 capas activas en `host_stats` en < 10 s), TTFF < 5 s y p95 < 2 s, glass-to-glass p95 < 500 ms con ≥ 30 muestras, audio Opus, pares `relay` y la gracia (`reconnecting` → `ended`/`grace_expired`, llamada a identity-api y aviso de fin).
 - **E2E del sistema** (`make e2e-system`, modo `live`; `scripts/e2e/`). A diferencia del anterior, recorre el stack completo de `make up` por `https://localhost`: gateway con `forward_auth`, identity-api real con login del Firebase Auth Emulator, social-core y voice-core. Pasos: crear la sala `live` → "Empezar a transmitir" → la invitada entra por el link y ve el vídeo → chat, encuesta y trivia "lanzar ahora" → host e invitada en la voz del escenario → "Terminar evento" → la invitada ve "El evento terminó". En verde el 2026-11-02, después de corregir los WS por el gateway (#152), los orígenes por defecto (#154) y la gracia por parón (#153).
 

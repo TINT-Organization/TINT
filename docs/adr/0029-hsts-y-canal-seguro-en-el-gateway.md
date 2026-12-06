@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 | :--- | :--- |
-| **Estado** | Propuesta |
+| **Estado** | Aceptada (2026-12-06) |
 | **Fecha** | 2026-11-23 (commit que la implementa) |
 | **Dominios afectados** | Infraestructura / CI (`gateway/Caddyfile`, `gateway/tests/test_gateway_config.py`) |
 

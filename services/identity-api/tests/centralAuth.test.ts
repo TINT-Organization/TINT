@@ -206,10 +206,6 @@ describe('centralTokenCheck · audiencia por ruta (ADR 0030)', () => {
     vi.mocked(isTokenRevoked).mockResolvedValue(false);
   });
 
-  afterEach(() => {
-    env.JWT_LEGACY_AUDIENCE = undefined;
-  });
-
   const routes: Array<[string, string, boolean]> = [
     ['/ws/sync', 'tint:sync', true],
     ['/ws/social', 'tint:social', true],
@@ -236,13 +232,10 @@ describe('centralTokenCheck · audiencia por ruta (ADR 0030)', () => {
     }
   });
 
-  it('acepta la audiencia legada en cualquier ruta solo mientras JWT_LEGACY_AUDIENCE tenga valor (AC5)', async () => {
+  it('rechaza la audiencia legada tint:room en cualquier ruta (AC5, cierre de la transición)', async () => {
     expect(await check('/ws/sync', ticket('tint:room'), true)).toBe(401);
     expect(await check('/api/v1/voice/rooms/room-1/mutes/u', ticket('tint:room'))).toBe(401);
-    env.JWT_LEGACY_AUDIENCE = 'tint:room';
-    expect(await check('/ws/sync', ticket('tint:room'), true)).toBe(204);
-    expect(await check('/api/v1/voice/rooms/room-1/mutes/u', ticket('tint:room'))).toBe(204);
-    expect(await check('/api/v1/rooms/room-1/playback', ticket('tint:room'))).toBe(204);
+    expect(await check('/api/v1/rooms/room-1/playback', ticket('tint:room'))).toBe(401);
   });
 
   it('un /ws/* que no es de ningún servicio se rechaza (falla cerrado)', async () => {

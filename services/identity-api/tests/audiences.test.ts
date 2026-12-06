@@ -1,17 +1,10 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { env } from '../src/config/env.js';
+import { describe, it, expect } from 'vitest';
 import {
   TICKET_SERVICES,
   isTicketService,
   serviceAudience,
-  acceptedAudiences,
-  legacyAudienceOr,
   audienceForRoute,
 } from '../src/modules/auth/audiences.js';
-
-afterEach(() => {
-  env.JWT_LEGACY_AUDIENCE = undefined;
-});
 
 describe('audiencias por servicio (ADR 0030)', () => {
   it('reconoce solo los cinco servicios', () => {
@@ -25,17 +18,6 @@ describe('audiencias por servicio (ADR 0030)', () => {
   it('cada servicio tiene su audiencia tint:<servicio>', () => {
     expect(serviceAudience('voice')).toBe('tint:voice');
     expect(serviceAudience('analytics')).toBe('tint:analytics');
-  });
-
-  it('sin JWT_LEGACY_AUDIENCE solo se acepta la audiencia propia', () => {
-    expect(acceptedAudiences('tint:sync')).toEqual(['tint:sync']);
-    expect(legacyAudienceOr('tint:sync')).toBe('tint:sync');
-  });
-
-  it('con JWT_LEGACY_AUDIENCE se acepta además la legada', () => {
-    env.JWT_LEGACY_AUDIENCE = 'tint:room';
-    expect(acceptedAudiences('tint:sync')).toEqual(['tint:sync', 'tint:room']);
-    expect(legacyAudienceOr('tint:sync')).toBe('tint:room');
   });
 
   it.each([
