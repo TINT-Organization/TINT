@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync"
@@ -394,6 +395,14 @@ func writeRateLimited(ctx context.Context, c *websocket.Conn, ref string, retry 
 	_ = writeMsg(ctx, c, raw, DefaultWriteTimeout)
 }
 
+// logRejected deja constancia de un token rechazado (401, 403 o cierre
+// terminal 4001/4003) para poder detectar tickets ajenos, caducados o
+// revocados. Registra el motivo, la ruta (sin query: el token puede ir en
+// ella), el status y la sala; nunca el token.
+func logRejected(r *http.Request, roomID, reason string, status int) {
+	slog.Warn("social: token rechazado", "reason", reason, "route", r.URL.Path, "status", status, "room_id", roomID)
+}
+
 // authenticate verifica el ticket HS256 tint:social de identity-api, del host
 // o del invitado (ADR 0030). No hay otro camino: un ID token de Firebase
 // (RS256) o cualquier otro alg es un token inválido (401).
@@ -411,6 +420,7 @@ func handleSocial(w http.ResponseWriter, r *http.Request, d *Deps) {
 	}
 	token, err := auth.BearerToken(r.Header.Get("Authorization"), r.URL.Query().Get("token"))
 	if err != nil {
+		logRejected(r, roomID, auth.Reason(err), http.StatusUnauthorized)
 		correlationError(w, r, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -418,6 +428,7 @@ func handleSocial(w http.ResponseWriter, r *http.Request, d *Deps) {
 	if errors.Is(err, auth.ErrExpired) {
 		// Bien firmado y de esta sala, pero caducado: estado terminal
 		// (ADR 0014): upgrade y 4003 para que el navegador lo sepa.
+		logRejected(r, roomID, auth.Reason(err), int(StatusTokenExpired))
 		d.acceptAndClose(w, r, StatusTokenExpired, "token expirado")
 		return
 	}
@@ -426,6 +437,7 @@ func handleSocial(w http.ResponseWriter, r *http.Request, d *Deps) {
 		if errors.Is(err, auth.ErrWrongRoom) {
 			status = http.StatusForbidden
 		}
+		logRejected(r, roomID, auth.Reason(err), status)
 		correlationError(w, r, http.StatusText(status), status)
 		return
 	}
@@ -436,6 +448,7 @@ func handleSocial(w http.ResponseWriter, r *http.Request, d *Deps) {
 		return
 	}
 	if revoked {
+		logRejected(r, roomID, "revoked", int(StatusRevoked))
 		d.acceptAndClose(w, r, StatusRevoked, "token revocado")
 		return
 	}

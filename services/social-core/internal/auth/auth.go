@@ -138,26 +138,29 @@ func validRole(role string) bool {
 func VerifyGuest(token string, cfg GuestConfig, wantRoom string, now time.Time) (Claims, error) {
 	secret := cfg.Secret
 	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return Claims{}, invalid(errMalformed)
+	}
 	// Falla cerrado: nunca se verifica con un secreto vacío o de ejemplo.
-	if len(parts) != 3 || CheckSecret(secret) != nil {
-		return Claims{}, ErrInvalidToken
+	if CheckSecret(secret) != nil {
+		return Claims{}, invalid(errInsecureSecret)
 	}
 	if !isHS256Header(parts[0]) {
-		return Claims{}, ErrInvalidToken
+		return Claims{}, invalid(errAlgorithm)
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(parts[0] + "." + parts[1]))
 	wantSig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	if !hmac.Equal([]byte(wantSig), []byte(parts[2])) {
-		return Claims{}, ErrInvalidToken
+		return Claims{}, invalid(errSignature)
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return Claims{}, ErrInvalidToken
+		return Claims{}, invalid(errMalformed)
 	}
 	var p guestPayload
 	if err := json.Unmarshal(raw, &p); err != nil {
-		return Claims{}, ErrInvalidToken
+		return Claims{}, invalid(errMalformed)
 	}
 	issuer, audience := cfg.Issuer, cfg.Audience
 	if issuer == "" {
@@ -168,10 +171,17 @@ func VerifyGuest(token string, cfg GuestConfig, wantRoom string, now time.Time) 
 	}
 	// Audiencia propia del servicio o, en la transición, la legada (ADR 0030).
 	// Se comprueba antes que exp: un ticket ajeno vencido es inválido (401),
-	// nunca "expirado" (4003).
-	// Un rol desconocido (o vacío) tampoco es de identity-api: inválido.
-	if p.Sub == "" || p.JTI == "" || p.Iss != issuer || !hasAudience(p.Aud, audience, cfg.LegacyAudience) || p.Exp == 0 || !validRole(p.Role) {
-		return Claims{}, ErrInvalidToken
+	// nunca "expirado" (4003). Un rol desconocido (o vacío) tampoco es de
+	// identity-api: inválido.
+	switch {
+	case !hasAudience(p.Aud, audience, cfg.LegacyAudience):
+		return Claims{}, invalid(errAudience)
+	case p.Iss != issuer:
+		return Claims{}, invalid(errIssuer)
+	case p.Sub == "" || p.JTI == "" || p.Exp == 0:
+		return Claims{}, invalid(errMissingClaim)
+	case !validRole(p.Role):
+		return Claims{}, invalid(errUnknownRole)
 	}
 	// La sala va antes que exp: ErrExpired solo sale para un token bien
 	// firmado y de esta sala, que el handshake cierra con 4003 tras el
@@ -183,6 +193,45 @@ func VerifyGuest(token string, cfg GuestConfig, wantRoom string, now time.Time) 
 		return Claims{}, ErrExpired
 	}
 	return Claims{Subject: p.Sub, RoomID: p.RoomID, Role: p.Role, Nick: p.Nick, IsGuest: true, JTI: p.JTI}, nil
+}
+
+// Causas de ErrInvalidToken, solo para el log (Reason): quien no las
+// distingue sigue viendo ErrInvalidToken con errors.Is.
+var (
+	errMalformed      = errors.New("malformed")
+	errInsecureSecret = errors.New("insecure_secret")
+	errAlgorithm      = errors.New("algorithm")
+	errSignature      = errors.New("signature")
+	errAudience       = errors.New("audience")
+	errIssuer         = errors.New("issuer")
+	errMissingClaim   = errors.New("missing_claim")
+	errUnknownRole    = errors.New("unknown_role")
+)
+
+func invalid(cause error) error { return fmt.Errorf("%w: %w", ErrInvalidToken, cause) }
+
+// Reason resume por qué se rechazó un token, para registrarlo sin exponer el
+// token: missing, malformed, insecure_secret, algorithm, signature, audience,
+// issuer, missing_claim, unknown_role, room_mismatch, expired o invalid.
+// Devuelve "" si err es nil.
+func Reason(err error) string {
+	if err == nil {
+		return ""
+	}
+	for _, c := range []error{errMalformed, errInsecureSecret, errAlgorithm, errSignature, errAudience, errIssuer, errMissingClaim, errUnknownRole} {
+		if errors.Is(err, c) {
+			return c.Error()
+		}
+	}
+	switch {
+	case errors.Is(err, ErrMissingToken):
+		return "missing"
+	case errors.Is(err, ErrWrongRoom):
+		return "room_mismatch"
+	case errors.Is(err, ErrExpired):
+		return "expired"
+	}
+	return "invalid"
 }
 
 // isHS256Header indica si el header JWT declara alg HS256 (y nada más vale).
