@@ -37,7 +37,7 @@ TINT es una *Watch Party*: todos los participantes de una sala deben ver **el mi
   - Difusión entre réplicas por Pub/Sub.
   - Medición de RTT y corrección de *drift*.
   - Presencia del Host y telemetría no bloqueante.
-- **identity-api:** sync-ticket HS256 para el Host.
+- **identity-api:** sync-ticket HS256 para el Host (hoy ticket `sync` de `POST /rooms/:id/tickets/sync`, [ADR 0030](adr/0030-tickets-por-servicio-minimo-privilegio.md)).
 - **web:** `useSyncSocket` y `SyncedPlayer`.
 - **infra:** servicio en `docker compose`, prueba de carga k6 y caché de CI.
 
@@ -175,7 +175,7 @@ flowchart LR
     end
 
     subgraph identity["identity-api :8081"]
-        T["POST /rooms/:id/sync-ticket"]
+        T["POST /rooms/:id/tickets/sync"]
         PB["GET /rooms/:id/playback<br/>PUT /rooms/:id/media"]
         GS["GET /rooms/:id/guests<br/>POST .../guests/:jti/revoke"]
     end
@@ -249,7 +249,7 @@ flowchart TB
     end
 
     subgraph ID["services/identity-api"]
-        b1["sync-ticket"]:::v1
+        b1["ticket sync<br/>(v1: sync-ticket; ADR 0030)"]:::v1
         b2["media.signer<br/>@aws-sdk/s3"]:::v2
         b3["revocation.ts<br/>ioredis"]:::v2
         b4["guestSessions.repo"]:::v2
@@ -339,10 +339,11 @@ sequenceDiagram
     participant R as Redis
 
     alt Host
-        C->>ID: POST /rooms/:id/sync-ticket (Firebase)
-        ID-->>C: token HS256 role=host
+        C->>ID: POST /rooms/:id/tickets/sync (Firebase)
+        ID-->>C: token HS256 aud=tint:sync role=host
     else Invitado
-        Note over C: guest token del claim de la invitación
+        C->>ID: POST /rooms/:id/tickets/sync (guest token, aud tint:api)
+        ID-->>C: token HS256 aud=tint:sync role=participant (mismo jti)
     end
     C->>WS: GET /ws/sync?room_id&token<br/>Sec-WebSocket-Protocol opcional: tint.sync.msgpack
     WS->>WS: Verify: alg, iss, aud, exp, room_id, rol
@@ -852,7 +853,7 @@ flowchart LR
 
 | Método y ruta | Autorización | Respuesta |
 | :--- | :--- | :--- |
-| `POST /rooms/:id/sync-ticket` | Host dueño (Firebase) | `{ token, expiresAt }` (HS256, `role: host`, 10 min) |
+| `POST /rooms/:id/tickets/:service` | Host dueño (Firebase, los cinco servicios) **o** guest token de la sala (`sync`, `social`, `voice`, `stream`) | `{ token, expires_at, audience }` (HS256, `aud tint:<service>`, 10 min); ver [usuarios-e-identidad §4](usuarios-e-identidad.md#4-esquemas-de-tokens) |
 | `POST /rooms/:id/media/uploads` | Host dueño | `{ videoId, uploadUrl, storageKey, expiresAt, headers }`: reserva el vídeo y firma el PUT a MinIO |
 | `DELETE /rooms/:id/media/uploads/:videoId` | Host dueño | `204`: cancela una subida `pending` (fila y objeto de `incoming/`); idempotente; 409 si ya se confirmó |
 | `GET /uploads/limits` | Host | `{ maxUploadBytes }` |
@@ -962,7 +963,7 @@ Para probar el vídeo:
 | `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE` | sync-core, identity-api | sin valor (≥ 32 bytes, lo genera `make env-sync`), `tint-identity`, `tint:sync` |
 | `ALLOWED_ORIGINS` (`SYNC_ALLOWED_ORIGINS` en compose) | sync-core | `localhost:5173,127.0.0.1:5173` |
 | `ROOM_TTL` / `CONTROL_HANDOFF_AFTER` | sync-core | `12h` / `5m` |
-| `SYNC_TICKET_TTL_SECONDS` | identity-api | `600` |
+| `SERVICE_TICKET_TTL_SECONDS` | identity-api | `600` (tope 3600) |
 | `MINIO_ENDPOINT` / `MINIO_PUBLIC_ENDPOINT` | identity-api | `http://localhost:9000` / igual a `MINIO_ENDPOINT` |
 | `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` / `MINIO_BUCKET` / `MINIO_REGION` | identity-api | `tintadmin` / `tintadmin123` / `tint-media` / `us-east-1` |
 | `PLAYBACK_URL_TTL_SECONDS` | identity-api | `3600` |

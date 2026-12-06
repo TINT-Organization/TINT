@@ -37,10 +37,10 @@ flowchart LR
 
 | Tipo | Cómo se identifica | Persistencia | Credenciales |
 | :--- | :--- | :--- | :--- |
-| **Host** | Cuenta de Google vía Firebase Auth. `users.id` (uuid interno) y `provider_sub` (uid de Firebase) | Fila en `users`; es dueño de `rooms` | ID token de Firebase (RS256, ~1 h) para la API; **sync-ticket** HS256 (10 min) para el Canal Sync; **analytics-ticket** HS256 (10 min) para la API de analytics |
+| **Host** | Cuenta de Google vía Firebase Auth. `users.id` (uuid interno) y `provider_sub` (uid de Firebase) | Fila en `users`; es dueño de `rooms` | ID token de Firebase (RS256, ~1 h) para la API; un **ticket por servicio** HS256 (10 min, `aud tint:<servicio>`) para cada canal y para la API de analytics ([ADR 0030](adr/0030-tickets-por-servicio-minimo-privilegio.md)) |
 | **Cohost** | Igual que el Host | — | sync-core acepta `role: cohost`, pero **todavía ningún endpoint lo emite** |
-| **Invitado** (`participant`) | Anónimo: `sub = guest:<uuid>` y un `nick` elegido al entrar | Fila en `guest_sessions` (desde la v2) | **Guest token** HS256 (4 h), obtenido con un código de invitación |
-| **Participante con control delegado** | Un invitado elegido por sync-core | Clave `room:{id}:delegate` en Redis | Su mismo guest token; el permiso lo da el servidor, no el token |
+| **Invitado** (`participant`) | Anónimo: `sub = guest:<uuid>` y un `nick` elegido al entrar | Fila en `guest_sessions` (desde la v2) | **Guest token** HS256 (4 h, `aud tint:api`), obtenido con un código de invitación; con él pide sus tickets `sync`, `social`, `voice` y `stream` |
+| **Participante con control delegado** | Un invitado elegido por sync-core | Clave `room:{id}:delegate` en Redis | Sus mismos tickets; el permiso lo da el servidor, no el token |
 
 El rol **no** se guarda en la tabla `users`: se deriva del contexto.
 - Host = `rooms.host_id` del usuario autenticado.
@@ -59,8 +59,8 @@ El rol **no** se guarda en la tabla `users`: se deriva del contexto.
 | Subir vídeo (`POST /rooms/:id/media/uploads` + `complete`) | ✅ (dueño) | ❌ | ❌ | ❌ | ❌ |
 | Crear o revocar invitaciones de **su** sala | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Reclamar invitación (`POST /invitations/claim`) | — | — | ✅ | — | ✅ (así se convierte en invitado) |
-| Obtener sync-ticket | ✅ (dueño) | ❌ | ❌ | ❌ | ❌ |
-| Obtener analytics-ticket (`POST /rooms/:id/analytics-ticket`), también con la sala borrada | ✅ (dueño) | ❌ | ❌ | ❌ | ❌ |
+| Obtener ticket `sync`, `social`, `voice` o `stream` (`POST /rooms/:id/tickets/:service`) | ✅ (dueño) | ❌ | ✅ (su sala) | ✅ | ❌ |
+| Obtener ticket `analytics` (`POST /rooms/:id/tickets/analytics`), también con la sala borrada | ✅ (dueño) | ❌ | ❌ (`403`) | ❌ | ❌ |
 | Asignar vídeo (`PUT /rooms/:id/media`) | ✅ (dueño) | ❌ | ❌ | ❌ | ❌ |
 | Ver URL de reproducción (`GET /rooms/:id/playback`) | ✅ (dueño) | ❌ | ✅ (su sala) | ✅ | ❌ |
 | Listar y retirar invitados | ✅ (dueño) | ❌ | ❌ | ❌ | ❌ |
@@ -192,13 +192,13 @@ flowchart TB
     INV["código de invitación"] -- "POST /invitations/claim" --> GT
 ```
 
-#### Transición (`JWT_LEGACY_AUDIENCE`)
-Para mergear por dominio sin romper nada, mientras `JWT_LEGACY_AUDIENCE` tenga valor (`.env.example`: `tint:room`):
-- los verificadores aceptan la audiencia legada **además** de la propia (vacía = desactivada, falla cerrado; AC5);
-- identity-api emite con ella el **guest token** (la web vieja lo usa directo en los WebSocket), el **sync-ticket** y el **analytics-ticket**; sin ella, el guest token lleva `tint:api`, el sync-ticket `tint:sync` y el analytics-ticket `tint:analytics`;
-- los tickets de `POST /rooms/:id/tickets/:service` **nunca** llevan la audiencia legada.
+#### Reglas comunes de verificación
+Todos los verificadores (identity-api, sync-core, social-core, voice-core, stream-core, analytics):
+- aceptan **solo** su audiencia y rechazan un `aud` en lista de más de un elemento; la audiencia se comprueba **antes** que `exp`, así que un ticket de otro servicio da `401` aunque además esté caducado (AC1);
+- exigen `exp` y se niegan a arrancar con un `JWT_SECRET` débil (vacío, de ejemplo o de menos de 32 bytes; `env-check` lo rechaza también antes de levantar Compose);
+- registran cada token rechazado (nivel `warn`, motivo y ruta, **nunca** el token). identity-api, además, lo anota en `audit:events` salvo si el token falta o está mal formado (petición anónima).
 
-El último PR de la transición (infra) la deja vacía y retira `sync-ticket` y `analytics-ticket`.
+La transición de ADR 0030 está cerrada: ya no existen la audiencia compartida `tint:room` ni `JWT_LEGACY_AUDIENCE`, y se retiraron los endpoints `sync-ticket` y `analytics-ticket` (los sustituyen los tickets `sync` y `analytics`).
 
 ### ID token de Firebase (Host)
 Lo emite Google al iniciar sesión con `signInWithPopup` y la web lo guarda en `localStorage.tint_token`. identity-api lo verifica así:
@@ -233,12 +233,12 @@ En modo emulador los tokens RS256 de Google se siguen verificando con el JWKS. E
   "nick": "Luis",                // 1–64 caracteres
   "jti": "<uuid>",               // = guest_sessions.jti, permite revocarlo
   "iss": "tint-identity",
-  "aud": "tint:api",             // JWT_LEGACY_AUDIENCE (tint:room) mientras dure la transición
+  "aud": "tint:api",             // siempre: solo identity-api lo acepta
   "iat": 1791655200,
-  "exp": 1791669600              // iat + GUEST_TOKEN_TTL_HOURS (4 h)
+  "exp": 1791669600              // iat + GUEST_TOKEN_TTL_HOURS (4 h; tope 24 h)
 }
 ```
-Se firma con HS256 y `JWT_SECRET`. La web lo guarda en `localStorage.tint_guest_token`. Es la **sesión** del invitado: sirve contra identity-api y para pedir sus tickets de servicio, no para abrir los canales (salvo con la audiencia legada durante la transición).
+Se firma con HS256 y `JWT_SECRET`. La web lo guarda en `localStorage.tint_guest_token`. Es la **sesión** del invitado: sirve contra identity-api y para pedir sus tickets de servicio, no para abrir los canales: sync-core, social-core, voice-core, stream-core y analytics lo rechazan con `401`.
 
 ### Ticket de servicio (ADR 0030)
 `POST /api/v1/rooms/:id/tickets/:service`, `service ∈ {sync, social, voice, stream, analytics}` → `200 { "token", "expires_at", "audience" }`.
@@ -251,52 +251,31 @@ Se firma con HS256 y `JWT_SECRET`. La web lo guarda en `localStorage.tint_guest_
   "nick": "…",
   "jti": "<uuid>",               // host: nuevo; invitado: el de su sesión
   "iss": "tint-identity", "aud": "tint:voice",
-  "iat": 1791655200, "exp": 1791655800   // + SERVICE_TICKET_TTL_SECONDS (600)
+  "iat": 1791655200, "exp": 1791655800   // + SERVICE_TICKET_TTL_SECONDS (600; tope 3600)
 }
 ```
 
 | Llamante | Servicios | Claims |
 | :--- | :--- | :--- |
-| Host dueño (ID token de Firebase; guardas del sync-ticket) | los cinco | `role: host`, `jti` nuevo, `nick` como el sync-ticket |
+| Host dueño (ID token de Firebase; `requireAuthHost`, `requireRoomOwner`, `requireReadableRoom`) | los cinco | `role: host`, `jti` nuevo, `nick` = `display_name`, la parte local del email o `Host` |
 | Invitado de la sala (guest token, no revocado ni bloqueado) | `sync`, `social`, `voice`, `stream` | `role: participant`, **mismo `sub`, `nick` y `jti` que su sesión**; `exp` ≤ `exp` de la sesión |
 
-- **Errores:** servicio desconocido `404`; invitado pidiendo `analytics` o con el token de otra sala `403` (AC3, `access.denied` en la bitácora); invitado bloqueado `403 BANNED`; sesión revocada `401`; sala deshabilitada `410 {error:"Disabled"}` (ADR 0019). El host con la sala `disabled` aún obtiene `social` (historial del chat) y `analytics` (KPIs); `analytics` también con la sala borrada, como el analytics-ticket.
+- **Errores:** servicio desconocido `404`; invitado pidiendo `analytics` o con el token de otra sala `403` (AC3, `access.denied` en la bitácora); invitado bloqueado `403 BANNED`; sesión revocada `401`; sala deshabilitada `410 {error:"Disabled"}` (ADR 0019). El host con la sala `disabled` aún obtiene `social` (historial del chat) y `analytics` (KPIs); `analytics` también con la sala borrada (la ruta no usa `requireActiveRoom`), para consultar sus KPIs.
 - **Revocación:** el ticket del invitado hereda el `jti` de su sesión, así que retirarlo (`token:revoked:{jti}`) revoca también los tickets ya emitidos (AC4).
-- **Gateway:** `auth/check` elige la audiencia por la ruta original (`X-Forwarded-Uri`); un HS256 con otra audiencia → `401` (AC2). El ID token de Firebase solo pasa hacia rutas de identity-api.
-- No se guarda: la web pide uno nuevo en cada (re)conexión.
+- **Gateway:** `auth/check` elige la audiencia por la ruta original (`X-Forwarded-Uri`), normalizada antes de decidir (decodifica `%xx`, pasa a minúsculas, colapsa `//` y resuelve `..`); sin `X-Forwarded-Uri` responde `401`, y un HS256 con otra audiencia → `401` (AC2). El ID token de Firebase solo pasa hacia rutas de identity-api.
+- **Quién acepta el ticket `analytics`:** la API de lectura de analytics exige además `role: "host"` y que `room_id` coincida con la sala de la ruta, y comprueba `token:revoked:{jti}` (falla cerrado).
+- No se guarda: la web y Android piden uno nuevo en cada (re)conexión o al caducar.
 
-### Sync-ticket (Host → Canal Sync, transición)
-```json
-{
-  "sub": "<users.id>",
-  "room_id": "<uuid sala>",
-  "role": "host",
-  "nick": "display_name, o la parte local del email, o 'Host'",
-  "jti": "<uuid>",
-  "iss": "tint-identity", "aud": "tint:room",   // JWT_LEGACY_AUDIENCE; sin ella, tint:sync
-  "iat": 1791655200, "exp": 1791655800   // + SYNC_TICKET_TTL_SECONDS (600)
-}
-```
-No se guarda: la web pide uno nuevo en cada (re)conexión del WebSocket. Se retira al cerrar la transición de ADR 0030 (lo sustituye el ticket `sync`).
+| | Firebase | Guest token | Ticket de servicio |
+| :--- | :--- | :--- | :--- |
+| Firma | RS256 (Google) | HS256 (`JWT_SECRET`) | HS256 (`JWT_SECRET`) |
+| `aud` | proyecto de Firebase | `tint:api` | `tint:<servicio>` |
+| Vida | ~1 h | 4 h (tope 24 h) | 10 min (tope 1 h; ≤ sesión del invitado) |
+| `role` | — | `participant` | `host` / `participant` |
+| Revocable | En Firebase | ✅ (`guest_sessions` + `token:revoked:{jti}`) | El del invitado, con su sesión (mismo `jti`); el del host no (vida corta) |
+| Dónde vive en la web | `localStorage.tint_token` | `localStorage.tint_guest_token` | Memoria |
 
-### Analytics-ticket (Host → API de analytics, transición)
-`POST /rooms/:id/analytics-ticket` (ID token de Firebase + dueño de la sala) → `{ token, expiresAt }`, igual que el sync-ticket.
-
-- **Claims:** los mismos del sync-ticket (`sub` = `users.id`, `room_id`, `role: "host"`, `nick`, `jti`, `iss`, `aud`, `iat`, `exp`); lo firma la misma función (`generateHostTicket`). `aud` = `JWT_LEGACY_AUDIENCE` o, sin ella, `tint:analytics`. Se retira al cerrar la transición (lo sustituye el ticket `analytics`).
-- **Vida:** `SYNC_TICKET_TTL_SECONDS` (600 s); no se guarda, la web pide otro al caducar.
-- **Salas cerradas:** la ruta no usa `requireActiveRoom`, así que el dueño también lo obtiene para una sala con borrado lógico y puede consultar sus KPIs. `requireRoomOwner` no filtra por estado.
-- **Quién lo acepta:** la API de lectura de analytics exige `role: "host"` y que `room_id` coincida con la sala de la ruta, y comprueba `token:revoked:{jti}` (falla cerrado).
-
-| | Firebase | Guest token | Ticket de servicio | Sync-ticket (transición) | Analytics-ticket (transición) |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Firma | RS256 (Google) | HS256 (`JWT_SECRET`) | HS256 (`JWT_SECRET`) | HS256 (`JWT_SECRET`) | HS256 (`JWT_SECRET`) |
-| `aud` | proyecto de Firebase | `tint:api` (o legada) | `tint:<servicio>` | legada o `tint:sync` | legada o `tint:analytics` |
-| Vida | ~1 h | 4 h | 10 min (≤ sesión del invitado) | 10 min | 10 min |
-| `role` | — | `participant` | `host` / `participant` | `host` | `host` |
-| Revocable | En Firebase | ✅ (`guest_sessions` + `token:revoked:{jti}`) | El del invitado, con su sesión (mismo `jti`); el del host no (vida corta) | No (vida corta) | No (vida corta) |
-| Dónde vive en la web | `localStorage.tint_token` | `localStorage.tint_guest_token` | Memoria | Memoria | Memoria |
-
-> `JWT_SECRET` y `JWT_ISSUER` **deben ser idénticos** en identity-api y en todos los servicios que verifican HS256. `JWT_AUDIENCE` es distinta por servicio (la tabla de arriba) y `JWT_LEGACY_AUDIENCE`, igual en todos mientras dure la transición.
+> `JWT_SECRET` y `JWT_ISSUER` **deben ser idénticos** en identity-api y en todos los servicios que verifican HS256. `JWT_AUDIENCE` es distinta por servicio (la tabla de arriba) y Compose la fija como literal en cada uno.
 
 ---
 
@@ -385,13 +364,15 @@ sequenceDiagram
     else deviceId bloqueado en la sala (room_bans, §6.6)
         API-->>W: 403 { error: "BANNED" }
     else válida
-        API->>API: firma guest token (sub guest:uuid, jti)
+        API->>API: firma guest token (sub guest:uuid, jti, aud tint:api)
         API->>PG: INSERT guest_sessions (con device_id)
         API-->>W: { token, roomId, nick, roomTitle }
         W->>W: borra tint_token y guarda tint_guest_token
         W-->>I: /watch/:roomId
         W->>API: GET /rooms/:id/playback (guest token)
-        W->>SC: WebSocket /ws/sync?token=guest token
+        W->>API: POST /rooms/:id/tickets/sync (guest token)
+        API-->>W: { token (aud tint:sync, mismo jti), expires_at, audience }
+        W->>SC: WebSocket /ws/sync?token=ticket sync
     end
 ```
 
@@ -405,9 +386,9 @@ sequenceDiagram
     participant API as identity-api
     participant SC as sync-core
 
-    W->>API: POST /rooms/:id/sync-ticket (Firebase)
+    W->>API: POST /rooms/:id/tickets/sync (Firebase)
     API->>API: requireAuthHost + requireRoomOwner
-    API-->>W: { token (HS256, role host, 10 min) }
+    API-->>W: { token (HS256, aud tint:sync, role host, 10 min) }
     W->>SC: WebSocket /ws/sync?token=ticket
     SC-->>W: STATE { can_control: true }
     Note over W,SC: si se cae la conexión, la web pide un ticket nuevo

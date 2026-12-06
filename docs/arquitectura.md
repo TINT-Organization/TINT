@@ -73,7 +73,6 @@ flowchart TB
     VOICE -- "revocación, PSUBSCRIBE REVOKED" --> RD
     WEB -- "PUT y GET de vídeo y ambilight.json, URLs firmadas" --> MI
     ID -- "JWKS" --> FB
-    SOCIAL -- "certificados x509" --> FB
     ID --> PG
     ID -- "revocación · XADD media:uploads · XADD analytics:events" --> RD
     ID -. "firma URLs PUT y GET · HEAD al confirmar · DELETE si supera el tamaño" .-> MI
@@ -94,7 +93,7 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | `apps/web` | UI: login, dashboard, gestión de salas, invitación, biblioteca y subida de vídeo, reproductor sincronizado con barra del host (volumen, calidad, velocidad), puntero láser, Ambilight, chat con moderación y spoilers, encuestas, trivia, recap, bloqueo de invitados y analítica de la sala | ✅ Implementado (UI nueva con `framer-motion`, logo SVG, Ambilight y láser) | [README](../apps/web/README.md) · [AGENTS](../apps/web/AGENTS.md) |
 | `apps/android` | App nativa en Kotlin (Jetpack Compose) que consume los mismos contratos que la web: REST `/api/v1`, Canal Sync v2 y Canal Social ([ADR 0026](adr/0026-app-android-nativa-kotlin.md)) | 🟡 Implementado: cliente REST y APK de debug (AND-08, AND-09), login con Google (AND-01), unirse por link o código (AND-02), reproducción sincronizada con Media3 (AND-03) y chat, reacciones, trivia, encuestas (ver y votar) y puntero láser (ver) del Canal Social (AND-04, AND-05). transmisión en vivo como espectador por WHEP (AND-06). y voz P2P con permiso de micrófono (AND-07). Con esto la app cubre los siete tickets AND | [README](../apps/android/README.md) · [AGENTS](../apps/android/AGENTS.md) |
-| `services/identity-api` | Usuarios, salas (renombrar, borrado lógico), invitaciones, tokens (guest token, sync-ticket, analytics-ticket), subida y reproducción de vídeo, biblioteca `GET /videos`, invitados (retirar y bloquear por dispositivo con `room_bans`) | ✅ Implementado | [README](../services/identity-api/README.md) · [AGENTS](../services/identity-api/AGENTS.md) |
+| `services/identity-api` | Usuarios, salas (renombrar, borrado lógico), invitaciones, tokens (guest token `tint:api` y un ticket por servicio con `POST /rooms/:id/tickets/:service`, [ADR 0030](adr/0030-tickets-por-servicio-minimo-privilegio.md)), subida y reproducción de vídeo, biblioteca `GET /videos`, invitados (retirar y bloquear por dispositivo con `room_bans`) | ✅ Implementado | [README](../services/identity-api/README.md) · [AGENTS](../services/identity-api/AGENTS.md) |
 | `services/sync-core` | Reloj Maestro, Canal Sync v2 (`PLAY`/`PAUSE`/`SEEK`/`RATE`/`LOAD`/`VOLUME`/`QUALITY`), drift, presencia, delegación, revocación, métricas | ✅ Implementado (v2) | [README](../services/sync-core/README.md) · [AGENTS](../services/sync-core/AGENTS.md) |
 | `services/social-core` | Chat en vivo (`/ws/social`) con moderación (modo lento y silencio) y spoilers, reacciones, puntero láser, encuestas, recap y trivias con rankings | 🟢 Chat, moderación, spoilers, reacciones, láser, encuestas, recap y trivias implementados. Heatmap: solo los buckets de 5 s en memoria (`internal/reactions/buckets.go`); las claves `room:{id}:heatmap` y `video:{id}:heatmap:history` y el evento de heatmap en vivo cada 1 s están **previstos**. La retransmisión de Ambilight en vivo también está **prevista** (hoy la web descarga `ambilight.json` por HTTP) | [README](../services/social-core/README.md) · [AGENTS](../services/social-core/AGENTS.md) |
 | `services/media-worker` | Consume `media:uploads`: valida con `ffprobe`, normaliza a MP4 H.264 + AAC, extrae el Ambilight, publica el vídeo, las calidades 720p/360p y `ambilight.json`; estado de `videos`; publica `media_processed` | ✅ Implementado (servicio de docker compose, verificado de punta a punta) | [README](../services/media-worker/README.md) · [AGENTS](../services/media-worker/AGENTS.md) |
@@ -145,10 +144,9 @@ flowchart LR
     GW -- "C0 · forward_auth + headers X-User-*" --> ID
     GW == "C3 · WebSocket Canal Sync v2 · JSON o MessagePack" ==> SYNC
     GW == "C4 · WebSocket Canal Social · JSON" ==> SOCIAL
-    GW -- "C5 · REST/HTTP KPIs · Bearer analytics-ticket" --> AN
+    GW -- "C5 · REST/HTTP KPIs · Bearer ticket analytics" --> AN
     WEB -- "C6 · S3 HTTP con URL firmada · PUT y GET" --> MI
     ID -- "C7 · HTTPS JWKS · verifica ID token" --> FB
-    SOCIAL -- "C8 · HTTPS certificados x509 · verifica ID token" --> FB
     ID -- "C9 · SQL" --> PG
     MW -- "C9 · SQL" --> PG
     AN -- "C9 · SQL" --> PG
@@ -164,7 +162,7 @@ flowchart LR
     RD -. "C15 · Stream XREADGROUP analytics-workers" .-> AN
     SYNC & SOCIAL & AN & VC -. "C11 · EXISTS token:revoked:jti" .-> RD
     WEB == "C16 · WebSocket Canal de Voz · JSON · señalización y silencios" ==> VC
-    WEB -- "C18 · REST silencios del host · Bearer sync-ticket" --> VC
+    WEB -- "C18 · REST silencios del host · Bearer ticket voice" --> VC
     VC -- "C18 · SISMEMBER/SADD room:id:voice:muted" --> RD
     WEB -. "C17 · WebRTC P2P entre navegadores · STUN/TURN" .-> TURN
     RD -. "C11 · PSUBSCRIBE room:*:sync · REVOKED" .-> VC
@@ -200,15 +198,15 @@ Estos estilos se combinan: el gateway y REST resuelven la entrada y las operacio
 
 | Id | Tipo | Origen → destino | Protocolo | Sincronía | Contrato o fuente de verdad |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| C0 | Autenticación central | gateway → identity-api | Caddy `forward_auth` a `GET /api/v1/internal/auth/check`; copia `X-User-Id`, `X-User-Sub`, `X-User-Role`, `X-User-Room-Id`, `X-User-Nick` solo tras validar el Bearer. En `/ws/*` el navegador no puede mandar `Authorization`: el token va en `?token=` y se lee de `X-Forwarded-Uri`; ahí se exigen firma HS256, `iss` y `aud`, pero la caducidad y la revocación las rechaza cada servicio tras el upgrade (`4003`/`4001`), para que el navegador reciba el código y no un `1006` | Síncrono (caché JWKS) | AC1–AC3 de GW-02; tokens inválidos (firma, emisor o audiencia) se rechazan con 401 antes del upstream |
+| C0 | Autenticación central | gateway → identity-api | Caddy `forward_auth` a `GET /api/v1/internal/auth/check`; copia `X-User-Id`, `X-User-Sub`, `X-User-Role`, `X-User-Room-Id`, `X-User-Nick` solo tras validar el Bearer. En `/ws/*` el navegador no puede mandar `Authorization`: el token va en `?token=` y se lee de `X-Forwarded-Uri`; la ruta se normaliza (decodifica `%xx`, minúsculas, `//`, `..`) y sin `X-Forwarded-Uri` responde `401`; la audiencia esperada sale de la ruta (`/ws/sync` → `tint:sync`, `/ws/social` y `/api/v1/social/` → `tint:social`, `/ws/voice` y `/api/v1/voice/` → `tint:voice`, `/api/v1/stream/` → `tint:stream`, KPIs → `tint:analytics`, resto de `/api/` → `tint:api`; [ADR 0030](adr/0030-tickets-por-servicio-minimo-privilegio.md)). Ahí se exigen firma HS256, `iss`, `aud` y presencia de `exp`, pero la caducidad y la revocación las rechaza cada servicio tras el upgrade (`4003`/`4001`), para que el navegador reciba el código y no un `1006` | Síncrono (caché JWKS) | AC1–AC3 de GW-02; tokens inválidos (firma, emisor o audiencia) se rechazan con 401 antes del upstream |
 | C1 | Autenticación externa | web → Firebase Auth | Firebase JS SDK (`signInWithPopup`), ID token RS256 | Síncrono | [usuarios-e-identidad §4](usuarios-e-identidad.md#4-esquemas-de-tokens) |
 | C2 | REST | web → identity-api | HTTP/JSON `/api/v1`, `Authorization: Bearer` (ID token de Firebase o guest token) | Síncrono | [identity-api/AGENTS.md § API](../services/identity-api/AGENTS.md#api) |
 | C3 | WebSocket Canal Sync v2 | web ↔ sync-core | `GET /ws/sync?room_id&token`; JSON o MessagePack (`tint.sync.msgpack`); cierres terminales `4001`/`4003` | Asíncrono bidireccional (latido 1 s) | [sync-core/AGENTS.md § Protocolo](../services/sync-core/AGENTS.md#protocolo-del-canal-sync) · [dominio-reproduccion](dominio-reproduccion.md) |
 | C4 | WebSocket Canal Social | web ↔ social-core | `GET /ws/social?room_id&token` (o `Authorization`); JSON; ping cada 20 s | Asíncrono bidireccional | [social-core/AGENTS.md § Protocolo](../services/social-core/AGENTS.md#protocolo-del-canal-social) |
-| C5 | REST de solo lectura | web → analytics | HTTP/JSON `GET /api/v1/rooms/{id}/kpis`, `/reactions/heatmap`, `/timeline`; Bearer `analytics-ticket`; CORS | Síncrono | [analytics/AGENTS.md § API](../services/analytics/AGENTS.md#api-solo-lectura-puerto-analytics_port-por-defecto-8084) |
+| C5 | REST de solo lectura | web → analytics | HTTP/JSON `GET /api/v1/rooms/{id}/kpis`, `/reactions/heatmap`, `/timeline`; Bearer ticket `analytics` (`aud tint:analytics`); CORS | Síncrono | [analytics/AGENTS.md § API](../services/analytics/AGENTS.md#api-solo-lectura-puerto-analytics_port-por-defecto-8084) |
 | C6 | S3 con URL firmada | web → MinIO | HTTP `PUT` (subida a `incoming/{id}/original.*`) y `GET` (vídeo, calidades, `ambilight.json`) con firma SigV4 calculada por identity-api | Síncrono | [dominio-reproduccion §6.7](dominio-reproduccion.md#67-subida-y-cambio-de-vídeo) |
 | C7 | Verificación de token | identity-api → Google | HTTPS JWKS `securetoken@system.gserviceaccount.com` (`jwks-rsa`, en caché) | Síncrono (con caché) | [usuarios-e-identidad §4](usuarios-e-identidad.md#4-esquemas-de-tokens) |
-| C8 | Verificación de token | social-core → Google | HTTPS certificados x509 públicos por `kid` (caché por `Cache-Control`) | Síncrono (con caché) | [social-core/AGENTS.md § Autenticación](../services/social-core/AGENTS.md#autenticación-de-wssocial) |
+| C8 | *(retirado)* | — | social-core ya no verifica ID tokens de Firebase: solo acepta su ticket `social` HS256 ([ADR 0030](adr/0030-tickets-por-servicio-minimo-privilegio.md)) | — | — |
 | C9 | SQL | identity-api, media-worker, analytics → PostgreSQL | Drizzle ORM (identity-api), `psycopg` 3 (Python) | Síncrono | [usuarios-e-identidad §3](usuarios-e-identidad.md#3-esquema-de-datos-postgresql) · [analytics/AGENTS.md](../services/analytics/AGENTS.md#modelo-de-datos-involucrado) |
 | C10 | S3 API | identity-api, media-worker → MinIO | HTTP/S3 con `@aws-sdk/client-s3` (HEAD, DELETE) · `boto3` (GET, PUT) | Síncrono | [media-worker/AGENTS.md](../services/media-worker/AGENTS.md#modelo-de-datos-involucrado) |
 | C11 | Clave Redis + Pub/Sub | identity-api → sync-core, social-core, analytics, voice-core | `SET token:revoked:{jti} 1 EXAT exp` + `PUBLISH room:{id}:sync REVOKED{jti}`; los consumidores hacen `EXISTS` en el handshake o en cada petición | Asíncrono (aviso) + consulta síncrona | [dominio-reproduccion §6.6](dominio-reproduccion.md#66-retirar-a-un-invitado-f5) · [ADR 0007](adr/0007-revocacion-por-clave-redis-y-cierre-4001.md) |
@@ -216,7 +214,7 @@ Estos estilos se combinan: el gateway y REST resuelven la entrada y las operacio
 | C13 | Redis Pub/Sub + claves | social-core ↔ social-core; sync-core → social-core (solo lectura) | `room:{id}:social` (dedup por `event_id`); suscripción de solo lectura a `room:{id}:sync` (comandos para recap y trivias, `REVOKED`) | Asíncrono | [social-core/AGENTS.md § Modelo de datos](../services/social-core/AGENTS.md#modelo-de-datos-involucrado) |
 | C14 | Redis Stream | identity-api → media-worker | `XADD media:uploads MAXLEN ~ 10000 * video_id <id>` → `XREADGROUP` grupo `media-workers` + `XACK` | Asíncrono (cola) | [dominio-reproduccion §6.7](dominio-reproduccion.md#67-subida-y-cambio-de-vídeo) · [ADR 0009](adr/0009-procesamiento-asincrono-con-redis-streams.md) |
 | C16 | WebSocket Canal de Voz | web ↔ voice-core | `GET /ws/voice?room_id&token`; JSON (`voice_state`, `peer_joined`/`peer_left`, `signal`, `self_mute`/`host_mute` → `peer_muted`, `leave`, `error`); cierres `4001`/`4003`/`4008`; keep-alive con ping (20 s) | Asíncrono bidireccional | [voice-core/AGENTS.md § Protocolo](../services/voice-core/AGENTS.md#protocolo-del-canal-de-voz) · [dominio-voz](dominio-voz.md) |
-| C18 | REST de moderación de voz | web → voice-core · voice-core → Redis | `PUT`/`DELETE /api/v1/voice/rooms/{id}/mutes/{user_id}` con `Bearer` sync-ticket de host/cohost (`403` sin rol); CORS; se guarda en `room:{id}:voice:muted` (SET, TTL 24 h) y se anuncia `peer_muted` | Síncrono | [voice-core/AGENTS.md § API REST](../services/voice-core/AGENTS.md#api-rest-de-moderación) |
+| C18 | REST de moderación de voz | web → voice-core · voice-core → Redis | `PUT`/`DELETE /api/v1/voice/rooms/{id}/mutes/{user_id}` con `Bearer` ticket `voice` de host/cohost (`403` sin rol); CORS; se guarda en `room:{id}:voice:muted` (SET, TTL 24 h) y se anuncia `peer_muted` | Síncrono | [voice-core/AGENTS.md § API REST](../services/voice-core/AGENTS.md#api-rest-de-moderación) |
 | C17 | WebRTC P2P + STUN/TURN | web ↔ web (mesh) · web → coturn | Audio Opus por DTLS-SRTP entre navegadores; ICE con STUN y relay TURN (`coturn` `:3478`) | Asíncrono (medios en tiempo real) | [ADR 0015](adr/0015-voice-core-en-cpp-con-webrtc-p2p.md) |
 | C19 | Orquestación de arranque | identity-api → sync-core, social-core, analytics | `POST`/`DELETE /internal/events/start/{room_id}`; identidad llama en orden y compensa en orden inverso; deadline de 5 s por dependencia; no se publica por Caddy | Síncrono | Issue #75; `services/identity-api/src/modules/eventStart` |
 | C15 | Redis Stream | identity-api, sync-core, social-core, media-worker → analytics | `XADD analytics:events MAXLEN ~ 100000` → `XREADGROUP` grupo `analytics-workers` + `XACK` tras el commit | Asíncrono, best-effort | [contrato-eventos-analitica](contrato-eventos-analitica.md) · [ADR 0010](adr/0010-eventos-de-analitica-sin-pii.md) |
@@ -261,7 +259,7 @@ flowchart LR
     end
 
     subgraph id["identity-api"]
-        TK["POST /rooms/:id/sync-ticket"]
+        TK["POST /rooms/:id/tickets/sync"]
         PB["GET /rooms/:id/playback"]
         RV["revoke · bans · DELETE sala"]
     end
@@ -285,7 +283,7 @@ flowchart LR
 
     MI[("MinIO")]
 
-    HOST -- "REST · ticket HS256" --> TK
+    HOST & INV -- "REST · ticket sync HS256 (aud tint:sync)" --> TK
     HOST & INV -- "REST · URL firmada" --> PB
     HOST & INV -- "S3 GET firmado" --> MI
     HOST == "WS · PLAY, SEEK, RATE, LOAD, VOLUME, QUALITY" ==> WSA
@@ -305,12 +303,12 @@ flowchart LR
 ```mermaid
 flowchart LR
     subgraph nav["Navegador"]
-        H["Host<br/>sync-ticket como credencial"]
-        G["Invitado<br/>guest token"]
+        H["Host<br/>ticket social (role host)"]
+        G["Invitado<br/>ticket social (role participant)"]
     end
 
     subgraph soc["social-core réplicas 1..N"]
-        AUTH["auth HS256 o RS256"]
+        AUTH["auth HS256 · aud tint:social"]
         HUB["hub por sala"]
         MOD["moderation · Lua admit"]
         POLL["polls · Lua"]
@@ -327,12 +325,9 @@ flowchart LR
         EV[["Stream analytics:events"]]
     end
 
-    FB["Firebase<br/>certificados x509"]
-
     H == "WS · chat, láser, encuestas, moderación, trivias" ==> AUTH
     G == "WS · chat, reacciones, votos, respuestas" ==> AUTH
     AUTH -- "EXISTS" --> REV
-    AUTH -. "RS256 del host sin permisos de moderación" .-> FB
     AUTH --> HUB
     HUB --> MOD & POLL & TRI & RC
     MOD & POLL & TRI & RC --> KEYS
@@ -347,17 +342,16 @@ Son los únicos puntos en los que un PR puede necesitar coordinar dos dominios (
 
 | Contrato | Productor → consumidor | Definición |
 | :--- | :--- | :--- |
-| JWT HS256 (guest token, sync-ticket, analytics-ticket) | identity-api → sync-core, social-core, analytics, voice-core | [usuarios-e-identidad §4](usuarios-e-identidad.md#4-esquemas-de-tokens) · `JWT_SECRET`/`JWT_ISSUER`/`JWT_AUDIENCE` iguales en los cuatro; social-core y analytics exigen `jti`, `iss`, `aud` y `exp` ([ADR 0006](adr/0006-tickets-jwt-hs256-emitidos-por-identity-api.md)) |
-| Firebase ID token RS256 (host en `/ws/social`) | Firebase → social-core | Firma verificada con los certificados x509 públicos de Google por `kid`; `iss`/`aud` = `FIREBASE_PROJECT_ID` (sin él, se rechaza). No da permisos de moderación |
+| JWT HS256 (guest token `tint:api` y tickets por servicio de `POST /rooms/:id/tickets/:service`) | identity-api → sync-core, social-core, voice-core, stream-core, analytics | [usuarios-e-identidad §4](usuarios-e-identidad.md#4-esquemas-de-tokens) · `JWT_SECRET`/`JWT_ISSUER` iguales en todos; `JWT_AUDIENCE` propia de cada servicio (`tint:sync`, `tint:social`, `tint:voice`, `tint:stream`, `tint:analytics`; identity-api `tint:api`). Cada verificador acepta solo su audiencia (un `aud` en lista de varios elementos se rechaza), comprueba `aud` antes que `exp`, exige `exp`, no arranca con un `JWT_SECRET` débil y registra cada rechazo sin el token ([ADR 0006](adr/0006-tickets-jwt-hs256-emitidos-por-identity-api.md), [ADR 0030](adr/0030-tickets-por-servicio-minimo-privilegio.md)) |
 | Protocolo del Canal Sync v2 | sync-core ↔ web | [sync-core/AGENTS.md](../services/sync-core/AGENTS.md#protocolo-del-canal-sync) · comandos `PLAY`/`PAUSE`/`SEEK`/`RATE`/`LOAD`/`VOLUME`/`QUALITY`; `volume` ∈ [0, 1] y `quality` ∈ {`auto`, `source`, `720p`, `360p`} viajan en broadcasts, `STATE` y `SYNC_CORRECTION` ([dominio-reproduccion §6.9](dominio-reproduccion.md#69-volumen-y-calidad-del-host-f8)); `SYNC_CHECK` acepta `version` opcional (última aplicada por el cliente; compatible hacia atrás) y tiene su propio límite de 5/s ([dominio-reproduccion §6.3](dominio-reproduccion.md#63-latido-rtt-y-drift)) |
-| Protocolo del Canal Social (`/ws/social`) | social-core ↔ web | [social-core/AGENTS.md](../services/social-core/AGENTS.md#protocolo-del-canal-social) · chat (con `spoiler`), reacciones, `laser_point`/`laser`, `poll_*`/`poll_state`, `recap_request`/`recap`, `chat_slow_mode`/`chat_mute`/`chat_settings`, `trivia_*` (incluido `trivia_launch_now`). Handshake: upgrade y cierre `4001`/`4003`/`4010` ([ADR 0014](adr/0014-upgrade-y-cierre-4xxx-para-estados-terminales.md)). REST `GET /api/v1/social/rooms/{id}/chat` (historial para el host, también con la sala deshabilitada). Láser, encuestas, moderación del chat y programación de trivias exigen el **sync-ticket** del host (HS256, `role` host/cohost, `room_id` de la sala): un Firebase ID token no da permisos de moderación |
+| Protocolo del Canal Social (`/ws/social`) | social-core ↔ web | [social-core/AGENTS.md](../services/social-core/AGENTS.md#protocolo-del-canal-social) · chat (con `spoiler`), reacciones, `laser_point`/`laser`, `poll_*`/`poll_state`, `recap_request`/`recap`, `chat_slow_mode`/`chat_mute`/`chat_settings`, `trivia_*` (incluido `trivia_launch_now`). Handshake: upgrade y cierre `4001`/`4003`/`4010` ([ADR 0014](adr/0014-upgrade-y-cierre-4xxx-para-estados-terminales.md)). REST `GET /api/v1/social/rooms/{id}/chat` (historial para el host, también con la sala deshabilitada). Láser, encuestas, moderación del chat y programación de trivias exigen el **ticket `social`** del host (HS256, `aud tint:social`, `role` host/cohost, `room_id` de la sala); social-core ya no acepta ID tokens de Firebase |
 | Comandos de reproducción en `room:{id}:sync` | sync-core → social-core (solo lectura) | social-core lee `PLAY`, `PAUSE`, `SEEK`, `RATE` y `LOAD` (`event_id`, `position_ms`, `status`, `rate`, `updated_at_ms`, `version`) para contar pausas y rebobinados del recap y para disparar las trivias en su posición (proyecta con su propio reloj, no con `updated_at_ms`); deduplica por `event_id` entre réplicas ([ADR 0012](adr/0012-trivia-con-reloj-del-servidor-y-ancla-del-recap.md)) |
 | Revocación (`token:revoked:{jti}` + `REVOKED`) | identity-api → sync-core, social-core, analytics, voice-core, web | [dominio-reproduccion §6.6](dominio-reproduccion.md#66-retirar-a-un-invitado-f5) · sync-core, social-core y voice-core leen `REVOKED` de `room:{id}:sync` y cierran con 4001; analytics consulta la clave en cada petición; retirar, bloquear (`room_bans`) y borrar la sala usan la misma vía ([ADR 0007](adr/0007-revocacion-por-clave-redis-y-cierre-4001.md), [ADR 0013](adr/0013-bloqueo-de-invitados-por-dispositivo.md)) |
 | `mediaId` / `media_id` | identity-api → web → sync-core | [dominio-reproduccion §6.7](dominio-reproduccion.md#67-subida-y-cambio-de-vídeo) · con la biblioteca, `mediaId = videos.id` |
 | API REST `/api/v1` | identity-api → web | [identity-api/AGENTS.md](../services/identity-api/AGENTS.md#api) (incluye `GET /invitations/:code` para metadatos SSR de invitaciones, `GET /videos`, `PATCH /videos/:id`, `PUT /rooms/:id/media {videoId}` y `/rooms/:id/bans`) |
 | `media:uploads` + tabla `videos` | identity-api → media-worker | Evento `{video_id}`; columnas `id`, `storage_key`, `duration_ms`, `status`, `renditions`; original en `incoming/{id}/original.*`, el worker publica `{id}/source.*` y reescribe `storage_key`, y además publica las calidades `{id}/720p.mp4` y `{id}/360p.mp4` y escribe sus alturas en `renditions` (jsonb, p. ej. `[720, 360]`), que identity-api expone como `qualities` en el playback ([dominio-reproduccion §6.7](dominio-reproduccion.md#67-subida-y-cambio-de-vídeo)) |
 | `analytics:events` | identity-api, social-core, sync-core, media-worker → analytics | [contrato-eventos-analitica](contrato-eventos-analitica.md) · obligatorios `event_id`, `type`, `source`, `occurred_at`, `received_at`; `room_id` en todo evento de sala; sin texto libre ni PII |
-| API de lectura de analytics + `analytics-ticket` | identity-api (emite el ticket) → web → analytics | `POST /api/v1/rooms/:id/analytics-ticket` (host dueño, también con la sala cerrada) → `GET /api/v1/rooms/{id}/kpis`, `/reactions/heatmap`, `/timeline` en el puerto 8084 ([analytics/AGENTS.md](../services/analytics/AGENTS.md#api-solo-lectura-puerto-analytics_port-por-defecto-8084)) · mismos `JWT_SECRET`/`JWT_ISSUER`/`JWT_AUDIENCE`; revocación con falla cerrado |
+| API de lectura de analytics + ticket `analytics` | identity-api (emite el ticket) → web → analytics | `POST /api/v1/rooms/:id/tickets/analytics` (solo host dueño, también con la sala cerrada; invitado `403`) → `GET /api/v1/rooms/{id}/kpis`, `/reactions/heatmap`, `/timeline` en el puerto 8084 ([analytics/AGENTS.md](../services/analytics/AGENTS.md#api-solo-lectura-puerto-analytics_port-por-defecto-8084)) · mismos `JWT_SECRET`/`JWT_ISSUER`, `JWT_AUDIENCE = tint:analytics`; revocación con falla cerrado |
 | Protocolo del Canal de Voz (`/ws/voice`, cierres `4008`/`4009`/`4010`) y REST de silencios y escenario (`/api/v1/voice/rooms/{id}/mutes/{user_id}`, `…/stage/{user_id}`) | voice-core ↔ web | [voice-core/AGENTS.md](../services/voice-core/AGENTS.md#protocolo-del-canal-de-voz) · ver [dominio-voz](dominio-voz.md) |
 | Cierre de sala `ROOM_CLOSED` + `room:{id}:closed` + cierre `4010` | identity-api → sync-core, social-core, voice-core, stream-core, web | [ADR 0019](adr/0019-salas-live-y-cierre-room-closed.md) · `rooms.status='disabled'` lo escribe solo identity-api; HTTP `410 {error:"Disabled"}` |
 | API WHIP/WHEP `/api/v1/stream/*` + DataChannel `stream-events` | stream-core ↔ web | [dominio-transmision §3–4](dominio-transmision.md#3-api-whipwhep-apiv1stream) |
@@ -494,7 +488,7 @@ flowchart TB
 | `tint-minio-init` | Imagen `pgsty/mc` fijada por digest SHA-256, se ejecuta una vez | — | — | `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `MINIO_BUCKET` |
 | `tint-media-worker` | `build: ./services/media-worker` (`python:3.11-slim` + `ffmpeg`, usuario `worker`, `python -m media_worker`) | — | — | `DATABASE_URL`, `REDIS_URL`, `S3_ENDPOINT_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `MINIO_BUCKET`, `MEDIA_WORKER_CONSUMER` |
 | `tint-analytics` | `build: ./services/analytics` (`python:3.11-slim`, usuario `worker`, `python -m analytics`) | `ANALYTICS_PORT` (8084) → 8084 | — | `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE`, `ANALYTICS_PORT`, `ANALYTICS_ALLOWED_ORIGINS`, `ANALYTICS_CONSUMER` |
-| `tint-social-core` | `build: ./services/social-core` (multi-stage `golang:1.22-alpine` → `distroless/static-debian12:nonroot`) | 8082 → 8082 | — | `SOCIAL_CORE_ADDR`, `REDIS_URL`, `JWT_*`, `FIREBASE_PROJECT_ID`, `ALLOWED_ORIGINS` (de `SOCIAL_ALLOWED_ORIGINS`), `SOCIAL_REACTION_LIMIT`, `SOCIAL_REACTION_IP_LIMIT`, `SOCIAL_REACTION_WINDOW_MS`, `MONGO_URI` (usuario de aplicación), `CHAT_META_PEPPER`, `CHAT_META_RETENTION_DAYS`. No depende de `mongodb` para arrancar |
+| `tint-social-core` | `build: ./services/social-core` (multi-stage `golang:1.22-alpine` → `distroless/static-debian12:nonroot`) | 8082 → 8082 | — | `SOCIAL_CORE_ADDR`, `REDIS_URL`, `JWT_*`, `ALLOWED_ORIGINS` (de `SOCIAL_ALLOWED_ORIGINS`), `SOCIAL_REACTION_LIMIT`, `SOCIAL_REACTION_IP_LIMIT`, `SOCIAL_REACTION_WINDOW_MS`, `MONGO_URI` (usuario de aplicación), `CHAT_META_PEPPER`, `CHAT_META_RETENTION_DAYS`. No depende de `mongodb` para arrancar |
 | `tint-voice-core` | `build: ./services/voice-core` (multi-stage `debian:trixie-slim` dev → build → runtime, usuario `voicecore`) | 8085 → 8085 | — | `VOICE_CORE_ADDR`, `REDIS_URL`, `JWT_*`, `ALLOWED_ORIGINS` (de `VOICE_ALLOWED_ORIGINS`), `VOICE_MAX_MEMBERS`, `STUN_URLS`, `TURN_URLS`, `TURN_SECRET`, `TURN_TTL_SECONDS` |
 | `tint-mongodb` | Imagen `mongo:8.0` (`restart: unless-stopped`) | 27017 → 27017 | `mongo-data:/data/db` | `MONGO_INITDB_ROOT_USERNAME`, `MONGO_INITDB_ROOT_PASSWORD`, `MONGO_INITDB_DATABASE` |
 | `tint-mongo-init` | Imagen `mongo:8.0`, se ejecuta una vez tras `mongodb` sano | — | — | `MONGO_ROOT_USER`, `MONGO_ROOT_PASSWORD`, `MONGO_APP_USER`, `MONGO_APP_PASSWORD`. Crea o actualiza (idempotente) el usuario de aplicación de social-core: `readWrite` y el rol `chat_meta_schema` (solo `collMod`) sobre la base `social` ([ADR 0025](adr/0025-metadatos-del-chat-en-mongodb.md)) |
@@ -504,10 +498,10 @@ flowchart TB
 | `tint-identity-api` | `build: ./services/identity-api` (Node 22, migraciones al arrancar) | 8081 → 8081 | — | `DATABASE_URL`, `REDIS_URL`, `FIREBASE_PROJECT_ID`, `FIREBASE_AUTH_EMULATOR_HOST` (solo desarrollo), `NODE_ENV`, `JWT_*`, `MINIO_*`, `SYNC_CORE_URL`, `SOCIAL_CORE_URL`, `ANALYTICS_URL` |
 | `tint-web` | `build: ./apps/web` (build Vite + nginx) | 5173 → 80 | — | `VITE_IDENTITY_API_URL`, `VITE_FIREBASE_*`, `VITE_SYNC_WS_URL`, `VITE_SOCIAL_WS_URL`, `VITE_SYNC_ENCODING`, `VITE_ANALYTICS_API_URL` |
 | `tint-stream-core` | `build: ./services/stream-core` (C++ + libdatachannel) | 8086 → 8086 · UDP `STREAM_UDP_PORT` | — | `STREAM_CORE_ADDR`, `REDIS_URL`, `JWT_*`, `TURN_*`, `STREAM_UDP_PORT` |
-| Firebase Auth | Servicio externo de Google | HTTPS | — | `FIREBASE_PROJECT_ID` (identity-api, social-core), `VITE_FIREBASE_*` (web) |
+| Firebase Auth | Servicio externo de Google | HTTPS | — | `FIREBASE_PROJECT_ID` (solo identity-api), `VITE_FIREBASE_*` (web) |
 | Let's Encrypt | Servicio externo ACME para certificados públicos de Caddy | HTTPS/ACME | — | `GATEWAY_HOST` y configuración ACME de Caddy |
 
-Los valores por defecto de compose salen del [`.env.example` raíz](../.env.example). `JWT_SECRET`, `JWT_ISSUER` y `JWT_AUDIENCE` deben ser idénticos en identity-api, sync-core, social-core y analytics.
+Los valores por defecto de compose salen del [`.env.example` raíz](../.env.example). `JWT_SECRET` y `JWT_ISSUER` deben ser idénticos en identity-api, sync-core, social-core, voice-core, stream-core y analytics; `JWT_AUDIENCE` es distinta en cada uno y Compose la fija como literal ([ADR 0030](adr/0030-tickets-por-servicio-minimo-privilegio.md)).
 
 ### 7.2 Producción
 

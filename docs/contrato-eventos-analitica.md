@@ -130,7 +130,9 @@ XADD analytics:events *
 - `daily_active_users`: usuarios activos por día (DAU) y en los últimos 30 días (MAU) a partir de
   `user_login`, recalculados cada hora (consultable en SQL).
 - **API de solo lectura** (`analytics`, puerto `ANALYTICS_PORT` = 8084) para el host de la sala, con el
-  `analytics-ticket` que emite identity-api en `POST /api/v1/rooms/:id/analytics-ticket`:
+  ticket `analytics` (`aud tint:analytics`, `role: host`) que emite identity-api en
+  `POST /api/v1/rooms/:id/tickets/analytics` ([ADR 0030](adr/0030-tickets-por-servicio-minimo-privilegio.md)).
+  La audiencia se comprueba antes que `exp`: un ticket de otro servicio da `401` aunque esté caducado:
 
 | Ruta | Devuelve |
 | :--- | :--- |
@@ -166,7 +168,7 @@ El documento de requisitos de Analítica usa otros nombres para lo mismo:
 | Servicio | Publica hoy |
 | :--- | :--- |
 | `social-core` | `chat_message`, `presence`, `reaction` y `trivia_answer` completos |
-| `identity-api` | `user_login`, `room_created`, `room_closed` (`reason=deleted`, solo el primer borrado) e `invitation_claimed`, con todos los campos comunes. Además entrega el analytics-ticket (`POST /rooms/:id/analytics-ticket`) |
+| `identity-api` | `user_login`, `room_created`, `room_closed` (`reason=deleted`, solo el primer borrado) e `invitation_claimed`, con todos los campos comunes. Además entrega el ticket `analytics` (`POST /rooms/:id/tickets/analytics`) |
 | `sync-core` | `playback_command`, `drift_correction` (antes `sync_drift`) y `buffering`, con `source`, `role` y sin `user_id` |
 | `media-worker` | `media_processed` completo |
 | `analytics` (consumidor) | Consume `analytics:events` (grupo `analytics-workers`), persiste en `telemetry_events`, consolida `room_kpis` y `room_heatmap` con `room_closed` o al agotarse el periodo de gracia, resume DAU/MAU en `daily_active_users`, purga a los 90 días y sirve la API de lectura. `room_id` solo se exige fuera de `user_login` y `media_processed` |
