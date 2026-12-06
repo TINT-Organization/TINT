@@ -252,9 +252,30 @@ def test_own_audience_is_accepted():
     assert get(make_api(), kpis_path(), bearer=token(aud="tint:analytics")).status == 200
 
 
-def test_array_audience_containing_own_is_accepted():
-    bearer = token(aud=["tint:sync", "tint:analytics"])
-    assert get(make_api(), kpis_path(), bearer=bearer).status == 200
+def test_array_audience_with_only_own_is_accepted():
+    assert get(make_api(), kpis_path(), bearer=token(aud=["tint:analytics"])).status == 200
+
+
+@pytest.mark.parametrize(
+    "audiences",
+    [
+        ["tint:sync", "tint:analytics"],
+        ["tint:analytics", "tint:voice"],
+        ["tint:analytics", "tint:analytics"],
+        [],
+    ],
+)
+def test_array_audience_with_several_entries_is_401(audiences):
+    # El ADR 0030 descartó las audiencias en lista: un ticket que sirve a varios servicios no es
+    # mínimo privilegio, aunque uno de ellos sea analytics.
+    response = get(make_api(), kpis_path(), bearer=token(aud=audiences))
+    assert (response.status, response.body) == (401, {"error": "token inválido"})
+
+
+def test_array_audience_with_own_and_legacy_is_401():
+    api = make_api(legacy_audience=LEGACY_AUDIENCE)
+    bearer = token(aud=[LEGACY_AUDIENCE, "tint:analytics"])
+    assert get(api, kpis_path(), bearer=bearer).status == 401
 
 
 def test_array_audience_without_own_is_401():

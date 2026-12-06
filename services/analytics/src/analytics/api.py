@@ -6,9 +6,11 @@ Lectura diferida para el host: nunca tiempo real ni eventos crudos. La lógica v
 
 Auth: `Authorization: Bearer <analytics-ticket>` HS256 emitido por identity-api (`iss`, `aud`,
 `exp` y `jti` obligatorios), `role == "host"` y `room_id` igual al de la ruta. El `aud` (texto o
-lista) debe incluir la audiencia propia del servicio (`JWT_AUDIENCE`, `tint:analytics`) o, solo
-durante la transición del ADR 0030 y si tiene valor, `JWT_LEGACY_AUDIENCE`; un ticket de otro
-servicio (`tint:sync`, `tint:voice`…) es un token inválido → 401. Si existe
+lista de un solo elemento) debe ser la audiencia propia del servicio (`JWT_AUDIENCE`,
+`tint:analytics`) o, solo durante la transición del ADR 0030 y si tiene valor,
+`JWT_LEGACY_AUDIENCE`; un ticket de otro servicio (`tint:sync`, `tint:voice`…) o con varias
+audiencias es un token inválido → 401, aunque además esté caducado (la audiencia se comprueba
+antes que `exp`). Si existe
 `token:revoked:{jti}` → 401; si Redis no responde → 503 (falla cerrado).
 
 Aparte, `GET /api/v1/analytics/overview` entrega el panel de negocio (DAU/MAU, volumen de
@@ -241,6 +243,11 @@ class AnalyticsApi:
             )
         except jwt.InvalidTokenError as exc:
             raise ApiError(401, "token inválido") from exc
+        # Una lista con varias audiencias es un ticket que sirve a varios servicios: el ADR 0030
+        # la descartó (no es mínimo privilegio), aunque incluya la de analytics.
+        audience = claims["aud"]
+        if isinstance(audience, list) and len(audience) != 1:
+            raise ApiError(401, "token inválido")
         exp = claims["exp"]
         if isinstance(exp, bool) or not isinstance(exp, int | float):
             raise ApiError(401, "token inválido")
