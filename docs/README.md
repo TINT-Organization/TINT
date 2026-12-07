@@ -17,6 +17,7 @@
 | ↳ [Rendimiento por usuarios concurrentes (Lab 6)](pruebas-rendimiento-lab6.md) | Curva y knee por VUs de sync-ticket, playback, el gateway por capas y claim. |
 | ↳ [Resultados del Lab 6](resultados-rendimiento-lab6.md) | Curva, knee y recursos por endpoint de la corrida del 2026-11-16. |
 | ↳ [Evolución con el Prototipo 3](evolucion-prototipo3.md) | Gate funcional de E4 (integración) y Lab 6 antes (2026-11-16) vs. después (E4) en la misma máquina; qué quedó pendiente. |
+| ↳ [Línea base del Prototipo 4](linea-base-prototipo4.md) | Tabla "antes" común a todos los escenarios del P4, medida sobre develop con S4 cerrado (`ca9963a`): seguridad, matriz S4, latencia a tasa fija y Lab 6. |
 | [Bug hunting 2026-10](bug-hunting-2026-10.md) | Hallazgos de la ronda de bug hunting de octubre de 2026 y cómo se corrigieron. |
 
 ## README de cada servicio
