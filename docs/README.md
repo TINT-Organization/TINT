@@ -18,6 +18,7 @@
 | ↳ [Resultados del Lab 6](resultados-rendimiento-lab6.md) | Curva, knee y recursos por endpoint de la corrida del 2026-11-16. |
 | ↳ [Evolución con el Prototipo 3](evolucion-prototipo3.md) | Gate funcional de E4 (integración) y Lab 6 antes (2026-11-16) vs. después (E4) en la misma máquina; qué quedó pendiente. |
 | ↳ [Línea base del Prototipo 4](linea-base-prototipo4.md) | Tabla "antes" común a todos los escenarios del P4, medida sobre develop con S4 cerrado (`ca9963a`): seguridad, matriz S4, latencia a tasa fija y Lab 6. |
+| ↳ [Informe P2 Competing Consumers (media-worker)](informe-p2-competing-consumers.md) | Antes, proyección y después medido de escalar media-worker a N consumidores (implementado: 2 réplicas, [ADR 0033](adr/0033-competing-consumers-en-media-worker.md)): lote de 10 con 1 vs 3 workers, curva, knee, ~500 usuarios, recuperación, trade-offs y preguntas por decidir. Datos en [metricas-p2-competing-consumers.csv](metricas-p2-competing-consumers.csv). |
 | [Bug hunting 2026-10](bug-hunting-2026-10.md) | Hallazgos de la ronda de bug hunting de octubre de 2026 y cómo se corrigieron. |
 
 ## README de cada servicio
