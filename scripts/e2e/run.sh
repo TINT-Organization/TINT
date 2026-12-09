@@ -12,11 +12,13 @@ media="$(mktemp -d)"
 trap 'rm -rf "$media"' EXIT
 
 # Clip de prueba de 10 min (barras de color + tono) generado con el ffmpeg del media-worker.
-docker exec tint-media-worker ffmpeg -loglevel error -y \
+# media-worker tiene réplicas (ADR 0033): se usa la primera.
+worker="$(cd "$here/../.." && docker compose ps -q media-worker | head -n1)"
+docker exec "$worker" ffmpeg -loglevel error -y \
   -f lavfi -i testsrc2=size=640x360:rate=15 -f lavfi -i sine=frequency=440 -t 600 \
   -c:v libx264 -preset ultrafast -crf 35 -pix_fmt yuv420p -c:a aac -b:a 32k -shortest /tmp/e2e-clip.mp4
-docker cp -q tint-media-worker:/tmp/e2e-clip.mp4 "$media/clip.mp4"
-docker exec tint-media-worker rm -f /tmp/e2e-clip.mp4
+docker cp -q "$worker":/tmp/e2e-clip.mp4 "$media/clip.mp4"
+docker exec "$worker" rm -f /tmp/e2e-clip.mp4
 chmod 755 "$media" && chmod 644 "$media/clip.mp4"
 
 out_mount=()

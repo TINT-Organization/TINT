@@ -306,13 +306,17 @@ services:
 
   # Media worker (Python + FFmpeg): consume media:uploads, valida el vídeo subido
   # a incoming/, extrae el Ambilight y publica {id}/source.<ext> + ambilight.json.
+  # Competing Consumers (ADR 0033): N réplicas del mismo grupo `media-workers`, cada una lee
+  # un evento por XREADGROUP (MEDIA_WORKER_COUNT=1). Sin container_name ni consumidor fijo:
+  # cada réplica usa su hostname y los huérfanos de una réplica caída se reclaman con XAUTOCLAIM.
+  # 2 es el knee medido en un host de 4 núcleos (docs/informe-p2-competing-consumers.md).
   media-worker:
     deploy:
+      replicas: ${MEDIA_WORKER_REPLICAS:-2}
       resources:
         limits:
           memory: 1G
     build: ./services/media-worker
-    container_name: tint-media-worker
     networks:
       - data
     restart: unless-stopped
@@ -333,7 +337,7 @@ services:
       S3_ACCESS_KEY: ${MINIO_ROOT_USER:-tintadmin}
       S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
       MINIO_BUCKET: ${MINIO_BUCKET:-tint-media}
-      MEDIA_WORKER_CONSUMER: media-worker-1
+      MEDIA_WORKER_COUNT: ${MEDIA_WORKER_COUNT:-1}
       MEDIA_WORKER_PORT: ${MEDIA_WORKER_PORT:-8088}
       MEDIA_WORKER_HEARTBEAT_MAX_AGE_S: ${MEDIA_WORKER_HEARTBEAT_MAX_AGE_S:-30}
       LOG_LEVEL: ${LOG_LEVEL:-info}

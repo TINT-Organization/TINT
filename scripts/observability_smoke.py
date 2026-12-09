@@ -83,7 +83,8 @@ HEALTHZ_PROBES: dict[str, dict[str, str | list[str]]] = {
         "service": "audit-log",
     },
     "media-worker": {
-        "container": "tint-media-worker",
+        # Con réplicas (ADR 0033) no hay container_name: se toma la primera réplica de Compose.
+        "container": "",
         "cmd": [
             "python",
             "-c",
