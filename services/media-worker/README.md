@@ -93,7 +93,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | Arranque | Lee `Settings` y `TriggerSettings`, conecta Redis, S3 y PostgreSQL (`autocommit`), instala SIGTERM/SIGINT y lanza el consumidor | `src/media_worker/__main__.py` |
 | Configuración del núcleo | `DATABASE_URL` y credenciales S3 obligatorias; sin secretos por defecto (`ConfigError` → salida 2) | `src/media_worker/config.py` |
-| Consumidor | `XGROUP CREATE ... MKSTREAM`, recupera pendientes propios y reclama los huérfanos (`XAUTOCLAIM`), `XREADGROUP` en lotes de 10, `XACK` tras procesar, hasta 3 intentos por evento | `src/media_worker/consumer.py` |
+| Consumidor | `XGROUP CREATE ... MKSTREAM`, limpia consumidores fantasma, recupera pendientes propios y reclama los huérfanos (`XAUTOCLAIM`), `XREADGROUP` de un evento por lectura (Competing Consumers, ADR 0033), `XACK` tras procesar, hasta 3 intentos por evento | `src/media_worker/consumer.py` |
 | Adaptador de la subida | Filtra eventos que no procesan nada, comprueba la extensión antes de descargar, descarga a un temporal, llama al pipeline y publica la analítica | `src/media_worker/jobs.py` |
 | Pipeline | Orquesta `processing → ready \| failed`; publica solo si todo el preprocesamiento salió bien | `src/media_worker/pipeline.py` |
 | Inspección | Una sola llamada a `ffprobe` (`format=duration:stream=height` del primer vídeo) | `src/media_worker/probe.py` |
@@ -141,11 +141,12 @@ sequenceDiagram
 identity-api publica `XADD media:uploads * video_id <uuid>` al confirmar una subida. `StreamConsumer.run`:
 
 1. **Crea el grupo** `media-workers` desde el principio del stream (`id="0"`, `mkstream=True`); si ya existe (`BUSYGROUP`) sigue.
-2. **Recupera sus pendientes**: lee con `XREADGROUP ... 0` los mensajes entregados a este consumidor que nunca se confirmaron (por ejemplo, si el contenedor se reinició a mitad de un vídeo). Por eso `MEDIA_WORKER_CONSUMER` debe ser un nombre **estable** por réplica.
-3. **Reclama los huérfanos** (`claim_stale`): `XAUTOCLAIM` de los mensajes que otro consumidor recibió y lleva `CLAIM_IDLE_MS` (15 min) sin confirmar, porque ese worker murió y su contenedor volvió con otro nombre. Corre al arrancar y luego cada `CLAIM_INTERVAL_S` (60 s) cuando la cola está vacía. El umbral supera con holgura lo que tarda el vídeo más largo; si se reclamara uno que sigue en curso solo se reprocesaría (es idempotente).
-4. **Bucle normal**: `XREADGROUP ... >` con `COUNT 10` y `BLOCK 5000` ms. En reposo el proceso está bloqueado en Redis (≈ 0 % de CPU).
-5. Por cada mensaje: si `video_id` falta o no es un id plano (`[A-Za-z0-9][A-Za-z0-9_-]{0,127}`) se registra un aviso y se descarta; si no, se llama a `handle_upload`. En los dos casos se hace **`XACK`**.
-6. Si el handler **lanza** (fallo de PostgreSQL, MinIO o FFmpeg) el consumidor registra el motivo con el id del vídeo y el intento (`intento 1/3`), **vuelve a publicar** el evento al final del stream con `attempt + 1`, lo confirma y espera `RETRY_DELAY_S` (5 s). Así un vídeo que siempre falla no bloquea a los demás y el contador sobrevive a un reinicio. Al llegar a `MAX_ATTEMPTS` (3) llama a `jobs.mark_exhausted`: el vídeo pasa a `failed` con `failure_reason = processing_failed`, se publica `media_processed` (`failed`) y el evento se confirma. Se reencola antes de confirmar: si Redis cae entre ambos pasos el evento se duplica en lugar de perderse. Si Redis o `mark_exhausted` fallan, el evento queda pendiente y `run` espera 5 s y lo recupera; el worker nunca se cae por un fallo de infraestructura.
+2. **Limpia consumidores fantasma** (`prune_consumers`): con réplicas, cada contenedor recreado entra al grupo con un nombre nuevo. Al arrancar se borran (`XGROUP DELCONSUMER`) los consumidores ajenos con **0 pendientes** e inactivos al menos `CLAIM_IDLE_MS`; nunca uno con pendientes. Es best-effort: un error solo se registra.
+3. **Recupera sus pendientes**: lee con `XREADGROUP ... 0` los mensajes entregados a este consumidor que nunca se confirmaron (por ejemplo, si el contenedor se reinició a mitad de un vídeo). Por eso el nombre del consumidor debe ser **estable** por réplica: el hostname del contenedor lo es mientras no se recree.
+4. **Reclama los huérfanos** (`claim_stale`): `XAUTOCLAIM` de los mensajes que otro consumidor recibió y lleva `CLAIM_IDLE_MS` (15 min) sin confirmar, porque ese worker murió y su contenedor volvió con otro nombre. Corre al arrancar y luego cada `CLAIM_INTERVAL_S` (60 s) cuando la cola está vacía. El umbral supera con holgura lo que tarda el vídeo más largo; si se reclamara uno que sigue en curso solo se reprocesaría (es idempotente).
+5. **Bucle normal**: `XREADGROUP ... >` con `COUNT 1` (`MEDIA_WORKER_COUNT`) y `BLOCK 5000` ms: así las réplicas compiten por cada vídeo en vez de que la primera libre se lleve un lote entero (banco P2: reparto 8/1/1 con `COUNT 10`). En reposo el proceso está bloqueado en Redis (≈ 0 % de CPU).
+6. Por cada mensaje: si `video_id` falta o no es un id plano (`[A-Za-z0-9][A-Za-z0-9_-]{0,127}`) se registra un aviso y se descarta; si no, se llama a `handle_upload`. En los dos casos se hace **`XACK`**.
+7. Si el handler **lanza** (fallo de PostgreSQL, MinIO o FFmpeg) el consumidor registra el motivo con el id del vídeo y el intento (`intento 1/3`), **vuelve a publicar** el evento al final del stream con `attempt + 1`, lo confirma y espera `RETRY_DELAY_S` (5 s). Así un vídeo que siempre falla no bloquea a los demás y el contador sobrevive a un reinicio. Al llegar a `MAX_ATTEMPTS` (3) llama a `jobs.mark_exhausted`: el vídeo pasa a `failed` con `failure_reason = processing_failed`, se publica `media_processed` (`failed`) y el evento se confirma. Se reencola antes de confirmar: si Redis cae entre ambos pasos el evento se duplica en lugar de perderse. Si Redis o `mark_exhausted` fallan, el evento queda pendiente y `run` espera 5 s y lo recupera; el worker nunca se cae por un fallo de infraestructura.
 
 ```mermaid
 stateDiagram-v2
@@ -319,8 +320,9 @@ Disparador (`__main__.TriggerSettings`, aparte porque el núcleo no conoce Redis
 | :-- | :-- |
 | `REDIS_URL` | `redis://localhost:6379` |
 | `MEDIA_WORKER_CONSUMER` | nombre del host (estable por réplica: al reiniciar recupera sus pendientes) |
+| `MEDIA_WORKER_COUNT` | `1` (eventos por `XREADGROUP`; entero ≥ 1, si no, el proceso sale con 2) |
 
-En `docker-compose.yml` el servicio `media-worker` (`tint-media-worker`) recibe `DATABASE_URL`, `REDIS_URL`, `S3_ENDPOINT_URL=http://minio:9000`, las credenciales de MinIO del `.env` raíz, `MINIO_BUCKET` y `MEDIA_WORKER_CONSUMER=media-worker-1`. No expone puertos: solo consume el stream. Arranca cuando PostgreSQL y Redis están sanos y `minio-init` creó el bucket.
+En `docker-compose.yml` el servicio `media-worker` corre con `deploy.replicas: ${MEDIA_WORKER_REPLICAS:-2}` (sin `container_name`; ADR 0033) y recibe `DATABASE_URL`, `REDIS_URL`, `S3_ENDPOINT_URL=http://minio:9000`, las credenciales de MinIO del `.env` raíz, `MINIO_BUCKET` y `MEDIA_WORKER_COUNT`. Cada réplica usa su hostname como consumidor. No expone puertos: solo consume el stream. Arranca cuando PostgreSQL y Redis están sanos y `minio-init` creó el bucket.
 
 ## 6. Ejecutar y probar
 

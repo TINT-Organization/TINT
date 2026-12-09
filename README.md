@@ -384,7 +384,7 @@ Una vez finalizado el arranque (típicamente 2–4 minutos):
   ```bash
   docker compose ps
   ```
-  *Todos los servicios (`tint-gateway`, `tint-web`, `tint-identity-api`, `tint-sync-core`, `tint-social-core`, `tint-analytics`, `tint-media-worker`, `tint-voice-core`, `tint-stream-core`, `tint-coturn`, `tint-postgres`, `tint-redis`, `tint-mongodb`, `tint-minio`, `tint-firebase-auth-emulator`) deben figurar en estado `Up` y `healthy`.*
+  *Todos los servicios (`tint-gateway`, `tint-web`, `tint-identity-api`, `tint-sync-core`, `tint-social-core`, `tint-analytics`, las 2 réplicas de `media-worker` (`tint-media-worker-1` y `-2`), `tint-voice-core`, `tint-stream-core`, `tint-coturn`, `tint-postgres`, `tint-redis`, `tint-mongodb`, `tint-minio`, `tint-firebase-auth-emulator`) deben figurar en estado `Up` y `healthy`.*
 
 - **Sonda de salud HTTP (Liveness)**:
   ```bash

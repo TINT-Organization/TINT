@@ -57,7 +57,8 @@ Cómo funciona el servicio por dentro (consumo de `media:uploads`, pipeline, Amb
 7. **Idempotencia:** Reprocesar el mismo vídeo debe producir el mismo resultado sin duplicar artefactos.
 8. **Analítica best-effort:** `media_processed` se publica en cada resultado terminal (`ready`/`failed`, incluido el original ausente y la extensión no admitida) desde el adaptador (`jobs.handle_upload`, `publish` inyectado). Un fallo al publicar solo se registra: nunca cambia el resultado ni impide el `XACK`. No se publica para duplicados, eventos descartados ni intentos fallidos que se reencolan; sí al agotar los reintentos (`failed`).
 9. **Reintentos y huérfanos (`consumer.py`):** un fallo del handler reencola el evento con `attempt + 1` y lo confirma; a los `MAX_ATTEMPTS` (3) `jobs.mark_exhausted` deja el vídeo en `failed` (`processing_failed`, sin ampliar el contrato de `failure_reason`) y publica `media_processed`. Nunca marca `failed` un vídeo ya publicado. Los eventos de un worker muerto se reclaman con `XAUTOCLAIM` pasados `CLAIM_IDLE_MS` (15 min). El log de cada fallo lleva el id del vídeo, el intento y el motivo.
-10. **TDD:** Escribe primero pruebas unitarias con `pytest` mockeando ejecuciones de FFmpeg. Cobertura obligatoria **≥ 85 %**.
+10. **Competing Consumers ([ADR 0033](../../docs/adr/0033-competing-consumers-en-media-worker.md)):** varias réplicas comparten el grupo `media-workers`; cada `XREADGROUP` toma **un** evento (`DEFAULT_COUNT = 1`, `MEDIA_WORKER_COUNT`). No subas el valor por defecto: con 10 la primera réplica libre se lleva el lote y las demás quedan ociosas (medido). Al arrancar se borran los consumidores ajenos sin pendientes e inactivos `CLAIM_IDLE_MS` (`prune_consumers`); nunca uno con pendientes. No bajes `CLAIM_IDLE_MS` por debajo del tiempo por vídeo sin un latido por mensaje: los workers sanos se roban vídeos en curso (medido con 30 s).
+11. **TDD:** Escribe primero pruebas unitarias con `pytest` mockeando ejecuciones de FFmpeg. Cobertura obligatoria **≥ 85 %**.
 
 ## Variables de Entorno
 
@@ -68,6 +69,9 @@ Cómo funciona el servicio por dentro (consumo de `media:uploads`, pipeline, Amb
 | `S3_ENDPOINT_URL` | `http://localhost:9000` | Endpoint de MinIO / S3. |
 | `S3_ACCESS_KEY` / `S3_SECRET_KEY` | `tintadmin` / `tintadmin123` | Credenciales de S3. |
 | `MINIO_BUCKET` | `tint-media` | Bucket de medios. |
+| `MEDIA_WORKER_CONSUMER` | hostname | Nombre del consumidor en el grupo `media-workers`; estable por réplica. En Compose no se fija (cada réplica usa su hostname). |
+| `MEDIA_WORKER_COUNT` | `1` | Eventos por `XREADGROUP` (entero ≥ 1). 1 para que las réplicas compitan por cada vídeo (ADR 0033). |
+| `MEDIA_WORKER_REPLICAS` | `2` | Solo Compose: réplicas del servicio (knee medido en 4 núcleos). |
 | `MEDIA_WORKER_PORT` | `8088` | Puerto del servidor HTTP interno de liveness (`/healthz`). |
 | `MEDIA_WORKER_HEARTBEAT_MAX_AGE_S` | `30` | Segundos máximos sin latido antes de que `/healthz` responda 503. |
 | `LOG_LEVEL` | `info` | Nivel mínimo de log (`debug`, `info`, `warn`, `error`). Logs JSON a stdout (ADR 0021). |

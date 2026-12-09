@@ -2,9 +2,11 @@ import signal
 import threading
 from unittest.mock import Mock
 
+import pytest
 from fakes import FakeRedis
 
 from media_worker import __main__ as entry
+from media_worker.config import ConfigError
 from media_worker.consumer import StreamConsumer
 
 ENV = {
@@ -25,7 +27,32 @@ def test_trigger_settings_read_redis_and_consumer_name():
 def test_trigger_settings_defaults(monkeypatch):
     monkeypatch.setattr(entry.socket, "gethostname", lambda: "host-1")
     t = entry.TriggerSettings.from_env({})
-    assert (t.redis_url, t.consumer) == ("redis://localhost:6379", "host-1")
+    assert (t.redis_url, t.consumer, t.count) == ("redis://localhost:6379", "host-1", 1)
+
+
+def test_trigger_settings_read_the_batch_size():
+    assert entry.TriggerSettings.from_env({**ENV, "MEDIA_WORKER_COUNT": "4"}).count == 4
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "dos", "1.5"])
+def test_trigger_settings_reject_an_invalid_batch_size(value):
+    with pytest.raises(ConfigError, match="MEDIA_WORKER_COUNT"):
+        entry.TriggerSettings.from_env({**ENV, "MEDIA_WORKER_COUNT": value})
+
+
+def test_build_consumer_uses_the_configured_batch_size():
+    consumer = entry.build_consumer(
+        {**ENV, "MEDIA_WORKER_COUNT": "3"},
+        redis_factory=Mock(),
+        s3_factory=Mock(),
+        connect=Mock(),
+    )
+    assert consumer.count == 3
+
+
+def test_main_exits_2_with_an_invalid_batch_size(capsys):
+    assert entry.main({**ENV, "MEDIA_WORKER_COUNT": "0"}) == 2
+    assert "MEDIA_WORKER_COUNT" in capsys.readouterr().err
 
 
 def test_build_consumer_wires_clients_and_pipeline():
