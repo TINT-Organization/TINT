@@ -123,6 +123,9 @@ class FakeRedis:
         self.acks = []
         self.autoclaim_calls = []
         self.xadd_calls = []
+        # Consumidores registrados en el grupo y ms sin actividad (como `XINFO CONSUMERS`).
+        self.consumers = {}
+        self.deleted_consumers = []
 
     def xgroup_create(self, name, groupname, id="$", mkstream=False):
         if (name, groupname) in self.groups:
@@ -141,6 +144,7 @@ class FakeRedis:
 
     def xreadgroup(self, groupname, consumername, streams, count=None, block=None):
         ((stream, last_id),) = streams.items()
+        self.consumers[consumername] = 0
         if last_id == "0":
             batch = [
                 (mid, fields)
@@ -168,6 +172,21 @@ class FakeRedis:
             self.pending[(name, mid)] = (consumername, fields)
             self.idle_ms[mid] = 0
         return ["0-0", claimed, []]
+
+    def xinfo_consumers(self, name, groupname):
+        return [
+            {
+                "name": consumer,
+                "pending": sum(1 for owner, _f in self.pending.values() if owner == consumer),
+                "idle": idle,
+            }
+            for consumer, idle in self.consumers.items()
+        ]
+
+    def xgroup_delconsumer(self, name, groupname, consumername):
+        self.consumers.pop(consumername, None)
+        self.deleted_consumers.append(consumername)
+        return 0
 
     def xack(self, name, groupname, *ids):
         for mid in ids:

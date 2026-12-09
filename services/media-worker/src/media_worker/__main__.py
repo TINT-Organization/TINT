@@ -22,7 +22,7 @@ import psycopg
 import redis
 
 from media_worker.config import ConfigError, Settings
-from media_worker.consumer import StreamConsumer
+from media_worker.consumer import DEFAULT_COUNT, StreamConsumer
 from media_worker.events import redis_publisher
 from media_worker.health import HealthServer, HealthSettings, HealthState
 from media_worker.jobs import handle_upload, mark_exhausted
@@ -39,14 +39,31 @@ class TriggerSettings:
 
     redis_url: str = "redis://localhost:6379"
     consumer: str = ""
+    # Eventos por `XREADGROUP`; 1 para que las réplicas compitan por cada vídeo (ADR 0033).
+    count: int = DEFAULT_COUNT
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> TriggerSettings:
         return cls(
             redis_url=env.get("REDIS_URL") or "redis://localhost:6379",
-            # Nombre estable por réplica: al reiniciar recupera sus propios pendientes.
+            # Sin nombre fijo se usa el hostname del contenedor: estable mientras no se recree,
+            # así un reinicio recupera sus propios pendientes.
             consumer=env.get("MEDIA_WORKER_CONSUMER") or socket.gethostname(),
+            count=_positive_int(env, "MEDIA_WORKER_COUNT", DEFAULT_COUNT),
         )
+
+
+def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = env.get(name)
+    if raw in (None, ""):
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise ConfigError(f"{name} debe ser un entero >= 1 (recibido: {raw!r})")
+    return value
 
 
 def build_consumer(
@@ -76,6 +93,7 @@ def build_consumer(
         client,
         handler,
         trigger.consumer,
+        count=trigger.count,
         on_exhausted=on_exhausted,
         heartbeat=heartbeat,
     )

@@ -21,7 +21,10 @@ logger = logging.getLogger(__name__)
 STREAM_KEY = "media:uploads"
 CONSUMER_GROUP = "media-workers"
 DEFAULT_BLOCK_MS = 5000
-DEFAULT_COUNT = 10
+# Competing Consumers: cada `XREADGROUP` toma un solo evento para que N réplicas se repartan un
+# lote. Con 10, el primer worker libre se llevaba el lote entero y los demás quedaban ociosos
+# (banco P2, docs/informe-p2-competing-consumers.md: reparto 8/1/1 y 0,95x con 3 workers).
+DEFAULT_COUNT = 1
 # Espera tras un fallo antes de seguir, para no martillar una dependencia caída.
 RETRY_DELAY_S = 5.0
 # Intentos totales por evento (el campo `attempt` empieza en 1) antes de darlo por fallido.
@@ -62,6 +65,9 @@ class StreamConsumer:
 
     Los eventos pendientes de un worker que murió (otro nombre de consumidor) se reclaman con
     `XAUTOCLAIM` pasado `claim_idle_ms` (`claim_stale`), al arrancar y cada `CLAIM_INTERVAL_S`.
+    Al arrancar también se borran del grupo los consumidores sin pendientes e inactivos más de
+    `claim_idle_ms` (`prune_consumers`): con réplicas, cada contenedor recreado se registra con
+    un nombre nuevo y el anterior quedaría para siempre en `XINFO CONSUMERS`.
     """
 
     def __init__(
@@ -142,10 +148,31 @@ class StreamConsumer:
             if cursor in ("0-0", b"0-0"):
                 return total
 
+    def prune_consumers(self) -> int:
+        """Borra consumidores ajenos sin pendientes e inactivos `claim_idle_ms`; best-effort."""
+        try:
+            consumers = self.redis.xinfo_consumers(self.stream, self.group)
+            stale = [
+                c["name"]
+                for c in consumers
+                if c["name"] != self.consumer
+                and int(c.get("pending", 0)) == 0
+                and int(c.get("idle", 0)) >= self.claim_idle_ms
+            ]
+            for name in stale:
+                self.redis.xgroup_delconsumer(self.stream, self.group, name)
+        except Exception:
+            logger.warning("no se pudieron limpiar los consumidores del grupo", exc_info=True)
+            return 0
+        return len(stale)
+
     def run(self, stop: threading.Event) -> None:
         self.ensure_group()
         if stop.is_set():
             return
+        pruned = self.prune_consumers()
+        if pruned:
+            logger.info("eliminados %d consumidores sin pendientes", pruned)
         recovered = self.recover_pending()
         if recovered:
             logger.info("reprocesados %d eventos pendientes", recovered)
