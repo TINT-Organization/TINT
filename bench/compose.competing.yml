@@ -1,0 +1,88 @@
+# Banco del patrón P2 Competing Consumers (media-worker). Proyecto de Compose aislado `tintcc`:
+# volúmenes propios, puertos solo en 127.0.0.1 y secretos sintéticos que inyecta
+# bench/competing_consumers.py (no lee el .env del stack de desarrollo).
+#
+# Las réplicas de media-worker NO están aquí: el harness genera un override con N servicios
+# `cc-worker-{i}` (imagen construida desde services/media-worker) para cada corrida.
+# identity-api solo se usa como "otro servicio" del host compartido en la prueba de interferencia
+# (500 usuarios con k6); su esquema (tabla `videos`) lo crea identity-migrate como en producción.
+name: tintcc
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tint
+      POSTGRES_PASSWORD: ${CC_PG_PASSWORD:?}
+      POSTGRES_DB: tint
+    ports: ["127.0.0.1:55432:5432"]
+    deploy: {resources: {limits: {memory: 1G}}}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tint -d tint"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:56379:6379"]
+    deploy: {resources: {limits: {memory: 512M}}}
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  minio:
+    image: pgsty/minio@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: tintadmin
+      MINIO_ROOT_PASSWORD: ${CC_MINIO_PASSWORD:?}
+    ports: ["127.0.0.1:59000:9000"]
+    deploy: {resources: {limits: {memory: 1G}}}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/live"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  identity-migrate:
+    image: ${CC_IDENTITY_MIGRATE_IMAGE:-tint-monorepo-identity-migrate:p4}
+    command: ["npm", "run", "migrate"]
+    environment:
+      DATABASE_URL: postgresql://tint:${CC_PG_PASSWORD:?}@postgres:5432/tint
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  identity-api:
+    image: ${CC_IDENTITY_API_IMAGE:-tint-monorepo-identity-api:p4}
+    command: ["npm", "start"]
+    ports: ["127.0.0.1:58081:8081"]
+    deploy: {resources: {limits: {memory: 1G}}}
+    environment:
+      IDENTITY_API_PORT: 8081
+      NODE_ENV: development
+      AUTH_PROVIDER: firebase
+      INTERNAL_API_SECRET: ${CC_INTERNAL_SECRET:?}
+      DATABASE_URL: postgresql://tint:${CC_PG_PASSWORD:?}@postgres:5432/tint
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${CC_JWT_SECRET:?}
+      JWT_ISSUER: tint-identity
+      JWT_AUDIENCE: tint:api
+      FIREBASE_PROJECT_ID: tint-login
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_PUBLIC_ENDPOINT: http://127.0.0.1:59000
+      MINIO_ACCESS_KEY: tintadmin
+      MINIO_SECRET_KEY: ${CC_MINIO_PASSWORD:?}
+      MINIO_BUCKET: tint-media
+      LOG_LEVEL: warn
+    depends_on:
+      identity-migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+      minio: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8081/api/v1/healthz').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
