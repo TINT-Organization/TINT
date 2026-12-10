@@ -40,6 +40,7 @@ flowchart LR
 3. **El gateway enruta por el registro.** Caddy lleva compilado el plugin `http.reverse_proxy.upstreams.consul` (`gateway/consul/`). El plugin sigue `GET /v1/health/service/<servicio>?passing=true` con **consultas bloqueantes** (espera de 10 s): un cambio en Consul llega a Caddy en cuanto Consul lo ve, sin recargar la configuración (una recarga cerraría los WebSocket).
    - El snippet `(discovered)` del `Caddyfile` lo usan todas las rutas a servicios descubiertos. Para identity-api, tanto su ruta como `forward_auth`; además sync-core, social-core, analytics, voice-core, stream-core y web.
    - El log de acceso añade `upstream`: la instancia que atendió cada petición.
+   - whip-ingest ([ADR 0039](0039-interoperabilidad-whip-externo-con-adaptador.md)) sigue con su upstream fijo: es una sola instancia con sesiones WHIP y su `/healthz` está en el puerto 9000 de su hook, no en el 8889 que enruta el gateway, así que Consul chequearía un puerto que no lleva el tráfico.
    - nginx no cambia: su único upstream es Caddy. Las llamadas entre servicios (p. ej. identity-api → sync-core) siguen por el DNS de Docker: van a servicios de una sola instancia y quedan fuera del escenario.
 4. **ACL de mínimo privilegio.** `consul-init` es un contenedor de un solo uso, con la misma imagen y el usuario `consul`. Con el token de gestión crea o actualiza las políticas y los tokens:
    - `tint-registrar`: `service "<nombre>" { policy = "write" }` solo para los servicios de la lista.
