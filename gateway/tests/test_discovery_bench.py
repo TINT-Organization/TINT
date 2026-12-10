@@ -7,10 +7,12 @@ tiempos sacados del log de acceso de Caddy y de los estados de Consul), el entor
 
 import contextlib
 import io
+import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -213,6 +215,166 @@ class IsolatedOverrideTests(unittest.TestCase):
         self.assertIn("/tmp/x/Caddyfile:/etc/caddy/Caddyfile:ro,z", volumes)
         base = [v for v in self.compose["gateway"]["volumes"] if not v.endswith("/etc/caddy/Caddyfile:ro")]
         self.assertEqual(sorted(volumes[1:]), sorted(base), "conserva los demás volúmenes del gateway")
+
+
+class GatewayAttemptsTests(unittest.TestCase):
+    # Log de depuración de Caddy 2.9.1 (formato medido): un `upstream roundtrip` por intento, con el
+    # fin (ts), lo que tardó y las cabeceras de la petición; un reintento es otro intento.
+    A, B = "172.20.0.5:8081", "172.20.0.7:8081"
+    LOG = "\n".join([
+        '{"ts":20.0,"logger":"http.handlers.reverse_proxy","msg":"upstream roundtrip","upstream":"172.20.0.5:8081",'
+        '"duration":5.0,"request":{"headers":{"X-Correlation-Id":["disc-kill-ab-1"]}},"error":"timeout awaiting response headers"}',
+        '{"ts":21.0,"logger":"http.handlers.reverse_proxy","msg":"upstream roundtrip","upstream":"172.20.0.7:8081",'
+        '"duration":0.004,"request":{"headers":{"X-Correlation-Id":["disc-kill-ab-1"]}},"status":200}',
+        '{"ts":22.5,"logger":"http.handlers.reverse_proxy","msg":"upstream roundtrip","upstream":"172.20.0.5:8081",'
+        '"duration":0.002,"request":{"headers":{"X-Correlation-Id":["disc-kill-ab-2"]}},"error":"connection refused"}',
+        '{"ts":23.0,"logger":"http.handlers.reverse_proxy","msg":"upstream roundtrip","upstream":"172.20.0.5:8081",'
+        '"duration":0.01,"request":{"headers":{"X-Correlation-Id":["disc-kill-ab-3"]}},"status":503}',
+        '{"ts":24.0,"logger":"http.handlers.reverse_proxy","msg":"upstream roundtrip","upstream":"172.20.0.5:8081",'
+        '"duration":0.01,"request":{"headers":{"X-Correlation-Id":["disc-kill-ab-4"]}},"status":200}',
+        '{"ts":24.5,"logger":"http.handlers.reverse_proxy","msg":"upstream roundtrip","upstream":"172.20.0.5:8081",'
+        '"duration":0.01,"request":{"headers":{"X-Correlation-Id":["disc-alta-cd-1"]}},"status":200}',
+        '{"ts":25.0,"logger":"http.log.access.log0","msg":"handled request","upstream":"172.20.0.5:8081",'
+        '"correlation_id":"disc-kill-ab-5","status":200}',
+        '{"ts":25.5,"logger":"http.handlers.reverse_proxy","msg":"upstream roundtrip","upstream":"172.20.0.5:8081","status":200}',
+        "no es json",
+    ])
+
+    def test_keeps_every_attempt_of_this_run_with_its_start(self):
+        attempts = discovery.parse_attempts(self.LOG, "disc-kill")
+        self.assertEqual([a["start"] for a in attempts], [15.0, 20.996, 22.498, 22.99, 23.99])
+        self.assertEqual([a["upstream"] for a in attempts], [self.A, self.B, self.A, self.A, self.A])
+        self.assertEqual([a["ok"] for a in attempts], [False, True, False, False, True], "error o 5xx = fallido")
+
+    def test_attempts_to_an_upstream_after_the_stimulus(self):
+        attempts = discovery.parse_attempts(self.LOG, "disc-kill")
+        self.assertEqual(discovery.attempt_stats(attempts, self.A, 16.0),
+                         {"intentos": 3, "fallidos": 2, "ultimo_s": 7.99})
+        self.assertEqual(discovery.attempt_stats(attempts, self.A, 16.0, 23.0),
+                         {"intentos": 2, "fallidos": 2, "ultimo_s": 6.99})
+        self.assertEqual(discovery.attempt_stats(attempts, "172.20.0.9:8081", 0.0),
+                         {"intentos": 0, "fallidos": 0, "ultimo_s": None})
+
+
+class InstrumentedCaddyfileTests(unittest.TestCase):
+    BEFORE = ("# router interno\n{\n    servers {\n        trusted_proxies static private_ranges\n    }\n}\n\n"
+              "http://:8080 {\n    log {\n        format json\n    }\n"
+              "    log_append correlation_id {http.request.header.X-Correlation-ID}\n"
+              "    reverse_proxy identity-api:8081\n}\n")
+
+    def test_adds_the_debug_log_and_the_upstream_to_the_access_log(self):
+        lines = discovery.instrument_caddyfile(self.BEFORE).splitlines()
+        self.assertEqual(lines[1:3], ["{", "    debug"])
+        anchor = lines.index("    log_append correlation_id {http.request.header.X-Correlation-ID}")
+        self.assertEqual(lines[anchor + 1], "    " + discovery.UPSTREAM_LOG)
+
+    def test_only_adds_logging(self):
+        # Sin las dos líneas añadidas queda el Caddyfile tal cual: el enrutado que se mide no cambia.
+        text = discovery.instrument_caddyfile(self.BEFORE)
+        kept = [line for line in text.splitlines() if line.strip() not in ("debug", discovery.UPSTREAM_LOG)]
+        self.assertEqual("\n".join(kept) + "\n", self.BEFORE)
+
+    def test_both_gateways_end_up_with_the_same_instruments_once(self):
+        once = discovery.instrument_caddyfile(self.BEFORE)
+        self.assertEqual(discovery.instrument_caddyfile(once), once)
+        after = discovery.instrument_caddyfile((ROOT / "gateway" / "Caddyfile").read_text(encoding="utf-8"))
+        self.assertEqual(after.count("log_append upstream "), 1, "el gateway con R2 ya registra el upstream")
+        self.assertEqual([line.strip() for line in after.splitlines()].count("debug"), 1)
+
+    def test_rejects_a_caddyfile_it_cannot_instrument(self):
+        with self.assertRaises(ValueError):
+            discovery.instrument_caddyfile("http://:8080 {\n    respond ok\n}\n")  # sin opciones globales
+        with self.assertRaises(ValueError):
+            discovery.instrument_caddyfile("{\n}\nhttp://:8080 {\n    respond ok\n}\n")  # sin log_append
+
+
+class BaselineTests(unittest.TestCase):
+    def test_compose_services_lists_the_services_and_nothing_else(self):
+        text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertEqual(discovery.compose_services(text), set(yaml.safe_load(text)["services"]))
+
+    def test_baseline_override_names_only_services_the_baseline_has(self):
+        compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+        services = set(compose) - {"consul", "consul-init", "registrar"}
+        text = discovery.override_yaml(Path("/tmp/x/b.env"), Path("/tmp/x/Caddyfile"), services,
+                                       discovery.BASELINE_PROJECT)
+        override = yaml.load(text, Loader=compose_loader())["services"]
+        self.assertFalse({"consul", "consul-init", "registrar"} & set(override))
+        self.assertTrue({"env-check", "gateway", "reverse-proxy"} <= set(override))
+        self.assertIn(discovery.BASELINE_PROJECT, text.splitlines()[0])
+
+    def test_baseline_measures_the_traffic_phases_over_the_same_window(self):
+        self.assertEqual(discovery.BASELINE_PHASES, ("reparto", "alta", "kill", "stop", "pause"))
+        self.assertEqual(discovery.BASELINE_UP_SERVICES, ("gateway", "reverse-proxy"))
+        self.assertNotEqual(discovery.BASELINE_PROJECT, discovery.PROJECT)
+        self.assertGreater(discovery.OBSERVE_S, 15.0, "más que refresh (5 s) + fail_duration (10 s) del DNS")
+
+    def test_starting_the_stack_is_retried_once(self):
+        # Carrera del stack (no de R2): pg_isready por socket pasa contra el servidor temporal de la
+        # primera inicialización de PostgreSQL e identity-migrate puede fallar. Un segundo `up` basta.
+        class FakeStack:
+            def __init__(self, failures):
+                self.failures, self.calls = failures, []
+
+            def compose(self, *args, **kwargs):
+                self.calls.append(args)
+                if len(self.calls) <= self.failures:
+                    raise RuntimeError('docker compose up falló:\nservice "identity-migrate" didn\'t complete successfully')
+                return ""
+
+        flaky = FakeStack(failures=1)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            discovery.start_stack(flaky, ("gateway", "reverse-proxy"))
+        self.assertEqual(len(flaky.calls), 2)
+        self.assertIn("--build", flaky.calls[0])
+        self.assertNotIn("--build", flaky.calls[1], "las imágenes ya están construidas")
+        self.assertEqual(flaky.calls[1][-2:], ("gateway", "reverse-proxy"))
+        self.assertIn("identity-migrate", out.getvalue(), "dice por qué reintenta")
+        broken = FakeStack(failures=2)
+        with self.assertRaises(RuntimeError), contextlib.redirect_stdout(io.StringIO()):
+            discovery.start_stack(broken, ("gateway",))
+        self.assertEqual(len(broken.calls), 2, "un solo reintento")
+
+    def test_registry_phases_are_rejected_in_the_baseline_before_touching_docker(self):
+        with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            discovery.main(["--baseline", "HEAD", "--phases", "kill,consul"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("consul", stderr.getvalue())
+
+
+class SummaryTests(unittest.TestCase):
+    @staticmethod
+    def report(mode, last, failed, slow):
+        return {"modo": mode, "fases": {"kill": {"ultimo_intento_s": last, "replica": "tintdiscovery-identity-api-1",
+                                                 "trafico": {"fallidas": failed, "lentas_1s": slow},
+                                                 "checks": [{"chequeo": "x", "ok": True, "detalle": 3}]}}}
+
+    def test_median_of_each_metric_per_mode(self):
+        reports = [self.report("antes", 4.0, 0, 3), self.report("antes", 6.0, 1, 5), self.report("antes", 5.0, 0, None),
+                   self.report("despues", 2.0, 0, 0), {"fases": {"kill": {"ultimo_intento_s": 9.0}}}]
+        summary = discovery.median_by_mode(reports)
+        self.assertEqual(set(summary), {"antes", "despues"}, "una corrida sin modo es de otro instrumento")
+        self.assertEqual(summary["antes"]["corridas"], 3)
+        metrics = summary["antes"]["metricas"]
+        self.assertEqual(metrics["kill.ultimo_intento_s"], {"mediana": 5.0, "n": 3})
+        self.assertEqual(metrics["kill.trafico.fallidas"], {"mediana": 0, "n": 3})
+        self.assertEqual(metrics["kill.trafico.lentas_1s"], {"mediana": 4.0, "n": 2}, "None no cuenta")
+        self.assertNotIn("kill.checks", metrics)
+        self.assertEqual(summary["despues"]["metricas"]["kill.ultimo_intento_s"], {"mediana": 2.0, "n": 1})
+
+    def test_summary_prints_a_before_after_table_without_touching_docker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for i, report in enumerate([self.report("antes", 5.0, 0, 3), self.report("despues", 2.0, 0, 0)]):
+                path = Path(tmp) / f"r{i}.json"
+                path.write_text(json.dumps(report), encoding="utf-8")
+                paths.append(str(path))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = discovery.main(["--summary", *paths])
+        self.assertEqual(code, 0)
+        table = out.getvalue()
+        self.assertIn("| Métrica | Antes", table)
+        self.assertIn("| 5,00 | 2,00 |", table)
 
 
 class ScriptContractTests(unittest.TestCase):
