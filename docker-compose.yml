@@ -734,6 +734,37 @@ services:
       retries: 5
       start_period: 20s
 
+  # Ingesta WHIP de clientes externos (Interoperabilidad, ADR 0039): OBS publica H.264 + Opus por
+  # el gateway (/api/v1/stream/ingest/{sala}/whip, ticket tint:stream de host); MediaMTX lo recibe,
+  # un hook pregunta a stream-core si el ticket vale y GStreamer publica VP8 + Opus en stream-core
+  # con el mismo ticket. Solo la red app: no toca datos. 8189/udp son los medios WebRTC de OBS.
+  whip-ingest:
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    build: ./services/whip-ingest
+    container_name: tint-whip-ingest
+    networks:
+      - app
+    depends_on:
+      stream-core:
+        condition: service_healthy
+    environment:
+      STREAM_CORE_URL: http://stream-core:8086
+      # Candidato ICE que se anuncia a OBS: la misma IP pública que usa stream-core.
+      MTX_WEBRTCADDITIONALHOSTS: ${STREAM_PUBLIC_IP:-127.0.0.1}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - "8189:8189/udp"
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:9000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
   # Firebase Auth Emulator (solo desarrollo, ADR 0024): login local del host sin un proyecto
   # real de Firebase. Emite ID tokens SIN firma; el navegador lo usa en http://localhost:9099
   # (solo loopback). docker-compose.production.yml no lo arranca.
