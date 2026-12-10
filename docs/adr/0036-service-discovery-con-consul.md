@@ -10,7 +10,7 @@
 Escenario 2 de confiabilidad del Prototipo 4 (T10, R2): cuando una réplica aparece o se cae, el gateway debe enterarse sin intervención. La medida de respuesta es el **tiempo hasta que una réplica nueva recibe tráfico y hasta que una caída sale de la rotación**. Lo que faltaba: un registro explícito con salud, los servicios registrados y el gateway resolviendo por el registro en vez de por el DNS fijo de Docker.
 
 Hasta ahora Caddy encontraba las réplicas de identity-api con `dynamic a` (DNS de Docker, refresco cada 5 s), y los demás servicios con un nombre fijo (`*_UPSTREAM`). El DNS de Docker lista todo contenedor en marcha en la red y no sabe nada de su salud:
-- **Una réplica nueva** entra al DNS al arrancar, antes de escuchar: Caddy le manda peticiones que fallan (conexión rechazada) hasta que Node termina de arrancar. Se salvan por el reintento de ADR 0032, pero cuestan latencia y pueden sacarla 10 s de rotación por la salud pasiva.
+- **Una réplica nueva** entra al DNS al arrancar, antes de escuchar: si Caddy refresca su lista antes de que Node termine de arrancar, le manda peticiones que fallan (conexión rechazada). El reintento de ADR 0032 las salva, pero cuestan latencia y la salud pasiva puede sacarla 10 s de rotación justo cuando ya está lista.
 - **Una réplica colgada** (proceso vivo que no responde: bloqueo, `docker pause`, máquina saturada) sigue en el DNS. Solo la saca la salud pasiva de Caddy después de 3 fallos, y cada fallo cuesta el `response_header_timeout` de 5 s.
 - **Una réplica caída** sale del DNS, pero Caddy tarda hasta 5 s más en refrescar su lista.
 - El healthcheck de Compose no cambia nada de esto: Docker no saca del DNS a un contenedor `unhealthy`.
@@ -30,11 +30,11 @@ flowchart LR
 1. **Consul como registro** (`discovery/consul/`, imagen `hashicorp/consul:2.1.1` con `server.hcl` y el script de ACL): un servidor (`bootstrap_expect = 1`) en la red `app`, ACL con `default_policy = "deny"`, sin DNS (`ports.dns = -1`), sin Connect y con la UI. Su estado vive en el volumen `consul-data`. En desarrollo la API y la UI quedan en `127.0.0.1:8500` (con `CONSUL_MANAGEMENT_TOKEN`); el override de producción no publica nada.
    - Va en `app` y no en `data`: el gateway debe alcanzarlo y no entra a `data` (ADR 0027). nginx (`edge`) no lo alcanza.
    - Un solo servidor: el registro es una dependencia blanda (punto 5) y perderlo no corta el servicio. Tres servidores para tener quórum serían tres contenedores más sin ganancia a esta escala.
-2. **Registro de terceros: el registrador** (`discovery/registrar/`, Go sin dependencias, imagen `scratch` de unos 8 MB, usuario 65534). Cada segundo resuelve en el DNS de Docker cada servicio de la lista `x-discovered-services` de `docker-compose.yml` (nombre, puerto y ruta de salud) y concilia Consul con lo que ve:
+2. **Registro de terceros: el registrador** (`discovery/registrar/`, Go sin dependencias, imagen `scratch` de unos 8 MB, usuario 65534). Cada segundo resuelve en el DNS de Docker cada servicio de la lista `x-discovered-services` de `docker-compose.yml` (nombre, puerto y ruta de salud) y concilia Consul con lo que ve. Resuelve todos los nombres a la vez, con 1 s como máximo por consulta: un nombre sin contenedores lo reenvía Docker al DNS del host, que puede tardar segundos (ver Verificación).
    - Registra cada IP nueva como una instancia `nombre-ip` (etiqueta `tint`, meta `registered_by=tint-registrar`). Le pone un chequeo HTTP `GET http://ip:puerto/ruta` cada 1 s, con timeout de 1 s. La marca crítica tras 2 fallos seguidos y Consul la borra si sigue crítica 1 min. La instancia nace **crítica**: no recibe tráfico hasta pasar su chequeo.
    - Da de baja las instancias cuya IP salió del DNS, y las suyas de servicios que ya no están en la lista.
    - Ante un error transitorio de DNS no toca ese servicio. Al apagarse no da de baja nada: lo registrado se queda y Consul lo sigue chequeando.
-   - En su primera pasada completa vuelve a registrar todas sus instancias, aunque no hayan cambiado. Hace falta porque el agente de Consul sincroniza cada registro con el catálogo usando **el token con que se registró**. Medido: tras rotar el token, el chequeo del agente pasó a crítico pero el catálogo, que es lo que lee el gateway, siguió dando la instancia como sana. Volver a registrar conserva el estado del chequeo, así que no hay parpadeo.
+   - Al arrancar vuelve a registrar todas sus instancias una vez, servicio por servicio, aunque no hayan cambiado. Hace falta porque el agente de Consul sincroniza cada registro con el catálogo usando **el token con que se registró**. Medido: tras rotar el token, el chequeo del agente pasó a crítico pero el catálogo, que es lo que lee el gateway, siguió dando la instancia como sana. Volver a registrar conserva el estado del chequeo, así que no hay parpadeo.
    - `/healthz` es la sonda de liveness de su bucle (ADR 0021): da 503 solo si el bucle deja de completar pasadas, no si Consul no responde. El campo `consul` (`ok`/`error`) informa si la última pasada pudo escribir. Logs JSON con `timestamp`, `level`, `service`, `message`.
    - Por qué un registrador y no autorregistro: TINT tiene servicios en Go, Node, Python y C++. El autorregistro exigiría un cliente de Consul y un token en cada uno; con el registrador ningún servicio cambia.
 3. **El gateway enruta por el registro.** Caddy lleva compilado el plugin `http.reverse_proxy.upstreams.consul` (`gateway/consul/`). El plugin sigue `GET /v1/health/service/<servicio>?passing=true` con **consultas bloqueantes** (espera de 10 s): un cambio en Consul llega a Caddy en cuanto Consul lo ve, sin recargar la configuración (una recarga cerraría los WebSocket).
@@ -54,8 +54,23 @@ flowchart LR
    - En ese modo identity-api es un solo upstream (el nombre), y Caddy registra un ERROR por petición (`failed getting dynamic upstreams; falling back to static upstreams`).
 6. **Sin cambios en ADR 0032:** `lb_policy least_conn`, `lb_try_duration 8s`, la salud pasiva y los timeouts quedan igual. R2 solo cambia de dónde salen las instancias.
 
-## Verificación
-_Pendiente: resultados de `make e2e-discovery`._
+## Verificación (imágenes reales, 2026-12-09)
+`make e2e-discovery` (`bench/discovery.py`): stack aislado con nginx → Caddy → 2 réplicas de identity-api, Consul y el registrador. Cada fase manda `GET /api/v1/healthz` por `https://localhost:18443` cada 25 ms (40 req/s, como un cliente real, a través de nginx y Caddy) y provoca un cambio. Los tiempos salen del log de acceso de Caddy (campo `upstream`, por `X-Correlation-ID`) y de sondear Consul cada 100 ms. Host: i5-10400F (12 hilos), Docker 29.9.3, Compose 5.8.0. Una corrida; la medición oficial (3 corridas, mediana) es la del plan.
+
+| Fase (estímulo) | Medida de respuesta | Resultado |
+| :--- | :--- | :--- |
+| **Alta**: `--scale identity-api=3` | Arranque del contenedor → registrado → sano en Consul → primera petición atendida | 2,23 s + 0,20 s + 0,10 s = **2,54 s**; 0 fallidas de 477 |
+| **Caída**: `docker kill` (SIGKILL) | Fuera de las instancias sanas (el registrador lo dio de baja al salir del DNS) | **2,16 s**; 0 fallidas de 249 |
+| **Caída**: `docker stop` (SIGTERM) | Fuera de las instancias sanas | **3,07 s**; 0 fallidas de 284 |
+| **Colgada**: `docker pause` (sigue en el DNS de Docker) | Fuera de las instancias sanas (solo por su chequeo crítico) | **3,50 s**; 0 fallidas de 300 |
+| Consul detenido 40 s (más que `max_stale`) | Peticiones fallidas; vuelta al registro | 0 de 1697 (última lista sana y luego DNS de Docker); enruta otra vez a todas las réplicas 0,96 s después de que Consul está sano |
+| Registrador detenido 8 s | Instancias sanas y peticiones fallidas | Siguen sanas; 0 de 426 |
+| Reparto con 2 réplicas sanas | Fracción por réplica | 53,5 % / 46,5 % (`least_conn`); p99 12,9 ms |
+| Seguridad | ACL y segmentación | El anónimo no ve nada (`{}`); el token del gateway lee pero no registra (403); el del registrador no registra otro nombre (403); nginx no resuelve `consul`; la configuración de Caddy guarda `{env.CONSUL_HTTP_TOKEN}`, no el token |
+
+- En cada caída **una** petición tardó 5,25 s: estaba en curso hacia la réplica que cayó, esperó el `response_header_timeout` de 5 s y se reintentó en otra (ADR 0032). Ninguna falló.
+- Al volver (`docker start`), la réplica se reincorporó en 4,3 s, y en 1,2 s tras `docker unpause`.
+- **Primera corrida, con las consultas de DNS en serie:** de arranque a tráfico tardó 8,8 s, y una réplica muerta nunca se dio de baja por el DNS. El stack reducido no tiene seis de los siete servicios de la lista. Docker reenvía esos nombres al DNS del host, que tardaba de 0,5 s a más de 2 s en responder, y en serie cada pasada tardaba ~12 s. Además, esos servicios omitidos impedían marcar la pasada como completa, así que se reescribían todas las instancias en cada pasada (40 registros en 5 min). Con las consultas a la vez (1 s como máximo cada una) y el refresco por servicio quedaron los valores de la tabla. El banco local (`bench/run.py`) también levanta un stack reducido, así que habría sufrido lo mismo.
 
 ## Alternativas consideradas
 | Alternativa | Por qué no |
