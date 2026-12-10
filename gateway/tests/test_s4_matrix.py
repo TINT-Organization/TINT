@@ -184,14 +184,19 @@ class LocalEnvTests(unittest.TestCase):
 
     def test_bench_secrets_pass_env_check(self):
         # Desde ADR 0030 la plantilla trae JWT_SECRET, TURN_SECRET e INTERNAL_API_SECRET vacíos y
-        # env-check rechaza vacíos, cortos o de ejemplo: el banco local debe generar los tres.
+        # env-check rechaza vacíos, cortos o de ejemplo: el banco local debe generar los tres. Desde
+        # ADR 0036, también los tres tokens de Consul, como UUID distintos.
         generated = run.bench_secrets()
-        self.assertEqual(set(generated), {"JWT_SECRET", "TURN_SECRET", "INTERNAL_API_SECRET"})
+        consul = {"CONSUL_MANAGEMENT_TOKEN", "CONSUL_REGISTRAR_TOKEN", "CONSUL_GATEWAY_TOKEN"}
+        self.assertEqual(set(generated), {"JWT_SECRET", "TURN_SECRET", "INTERNAL_API_SECRET", *consul})
         for key, value in generated.items():
             with self.subTest(key=key):
-                self.assertGreaterEqual(len(value.encode()), 32)
-                self.assertNotRegex(value.lower(), "change-in-prod|change-me|changeme")
-        self.assertEqual(len(set(generated.values())), 3, "cada secreto es distinto")
+                if key in consul:
+                    self.assertRegex(value, r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+                else:
+                    self.assertGreaterEqual(len(value.encode()), 32)
+                    self.assertNotRegex(value.lower(), "change-in-prod|change-me|changeme")
+        self.assertEqual(len(set(generated.values())), 6, "cada secreto es distinto")
         self.assertNotEqual(generated, run.bench_secrets(), "cada banco genera los suyos")
 
     def test_local_services_include_the_edge_when_the_commit_has_it(self):
@@ -203,6 +208,15 @@ class LocalEnvTests(unittest.TestCase):
         self.assertNotIn("reverse-proxy", run.local_services(without_edge).split())
         for name in ("gateway", "web", "identity-api", "postgres", "redis"):
             self.assertIn(name, run.local_services(without_edge).split())
+
+    def test_local_services_include_the_service_registry_when_the_commit_has_it(self):
+        # ADR 0036: el gateway enruta a las instancias de Consul; un commit anterior no lo tiene.
+        with_registry = "services:\n  gateway:\n    image: y\n  consul:\n    image: c\n  consul-init:\n    image: c\n  registrar:\n    image: r\n"
+        without_registry = "services:\n  gateway:\n    image: y\n"
+        for name in ("consul", "consul-init", "registrar"):
+            with self.subTest(service=name):
+                self.assertIn(name, run.local_services(with_registry).split())
+                self.assertNotIn(name, run.local_services(without_registry).split())
 
 
 if __name__ == "__main__":

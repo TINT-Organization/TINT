@@ -8,6 +8,18 @@ x-env-check: &env-check
     env-check:
       condition: service_completed_successfully
 
+# Servicios del registro (ADR 0036, R2 Service Discovery): nombre en el DNS de Docker (y en Consul),
+# puerto de sus réplicas y ruta del chequeo de salud. consul-init les da permisos, el registrador los
+# mantiene registrados y el gateway enruta a sus instancias sanas (gateway/Caddyfile, `discovered`).
+x-discovered-services: &discovered-services >-
+  identity-api:8081/api/v1/healthz
+  sync-core:8080/healthz
+  social-core:8082/healthz
+  analytics:${ANALYTICS_PORT:-8084}/healthz
+  voice-core:8085/healthz
+  stream-core:8086/healthz
+  web:5173/healthz
+
 services:
   env-check:
     image: alpine:3.20
@@ -25,7 +37,8 @@ services:
           MINIO_ROOT_USER MINIO_ROOT_PASSWORD MINIO_BUCKET \
           JWT_SECRET JWT_ISSUER FIREBASE_PROJECT_ID TURN_SECRET \
           MONGO_ROOT_PASSWORD MONGO_URI INTERNAL_API_SECRET \
-          MONGO_APP_PASSWORD CHAT_META_PEPPER; do
+          MONGO_APP_PASSWORD CHAT_META_PEPPER \
+          CONSUL_MANAGEMENT_TOKEN CONSUL_REGISTRAR_TOKEN CONSUL_GATEWAY_TOKEN; do
           value=$$(printenv "$$variable" || true)
           if [ -z "$$value" ]; then
             missing="$$missing\n  - $$variable"
@@ -52,6 +65,25 @@ services:
         if [ -n "$$weak" ]; then
           printf 'Weak or sample secrets in .env:%b\n' "$$weak" >&2
           printf 'Generate them with: openssl rand -hex 32 (or run make env-sync in development).\n' >&2
+          exit 1
+        fi
+        # Registro de servicios (ADR 0036): Consul solo acepta SecretID con formato UUID, y con un
+        # token repetido consul-init le quitaría los permisos al de gestión.
+        bad=""
+        for variable in CONSUL_MANAGEMENT_TOKEN CONSUL_REGISTRAR_TOKEN CONSUL_GATEWAY_TOKEN; do
+          if ! printenv "$$variable" | grep -Eqx '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'; then
+            bad="$$bad\n  - $$variable (no es un UUID)"
+          elif printenv "$$variable" | grep -Eqx '[0-]+'; then
+            bad="$$bad\n  - $$variable (UUID nulo)"
+          fi
+        done
+        if [ "$$CONSUL_MANAGEMENT_TOKEN" = "$$CONSUL_REGISTRAR_TOKEN" ] || [ "$$CONSUL_MANAGEMENT_TOKEN" = "$$CONSUL_GATEWAY_TOKEN" ] ||
+          [ "$$CONSUL_REGISTRAR_TOKEN" = "$$CONSUL_GATEWAY_TOKEN" ]; then
+          bad="$$bad\n  - CONSUL_MANAGEMENT_TOKEN, CONSUL_REGISTRAR_TOKEN y CONSUL_GATEWAY_TOKEN deben ser distintos"
+        fi
+        if [ -n "$$bad" ]; then
+          printf 'Invalid Consul tokens in .env:%b\n' "$$bad" >&2
+          printf 'Generate each one with: uuidgen (or run make env-sync in development).\n' >&2
           exit 1
         fi
         # Login local con el Firebase Auth Emulator (ADR 0024): solo con un proyecto demo-*.
@@ -124,7 +156,9 @@ services:
       retries: 5
 
   # Router interno (ADR 0020, 0028, 0031): Caddy 2.9.1 con caddy-ratelimit, HTTP en :8080, sin
-  # puertos publicados. Enruta, hace forward_auth y el límite por usuario.
+  # puertos publicados. Enruta, hace forward_auth y el límite por usuario. Las instancias de cada
+  # servicio salen del registro (ADR 0036, plugin gateway/consul); sin depends_on de Consul: si no
+  # responde, conserva la última lista sana y luego vuelve al DNS de Docker.
   gateway:
     deploy:
       resources:
@@ -153,12 +187,94 @@ services:
       VOICE_CORE_UPSTREAM: ${VOICE_CORE_UPSTREAM:-voice-core:8085}
       STREAM_CORE_UPSTREAM: ${STREAM_CORE_UPSTREAM:-stream-core:8086}
       GATEWAY_LOG_LEVEL: ${GATEWAY_LOG_LEVEL:-INFO}
+      # Registro (ADR 0036): token de solo lectura (service:read de los servicios descubiertos).
+      CONSUL_HTTP_ADDR: http://consul:8500
+      CONSUL_HTTP_TOKEN: ${CONSUL_GATEWAY_TOKEN}
     volumes:
       - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
       - gateway-data:/data
       - gateway-config:/config
     healthcheck:
       test: ["CMD", "wget", "--spider", "--quiet", "http://localhost:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Registro de servicios (ADR 0036, R2 Service Discovery): Consul guarda las instancias de cada
+  # servicio con su chequeo de salud y el gateway enruta solo a las sanas. ACL en deny: el
+  # registrador solo escribe los servicios descubiertos y el gateway solo los lee. Vive en `app`, no
+  # en `data`: el gateway debe alcanzarlo y no entra a `data` (ADR 0027). API y UI en
+  # 127.0.0.1:8500 solo en desarrollo (con CONSUL_MANAGEMENT_TOKEN); producción no publica nada.
+  consul:
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    build: ./discovery/consul
+    container_name: tint-consul
+    networks:
+      - app
+    <<: *env-check
+    command: ["agent", "-log-level=${LOG_LEVEL:-info}"]
+    environment:
+      CONSUL_LOCAL_CONFIG: '{"acl":{"tokens":{"initial_management":"${CONSUL_MANAGEMENT_TOKEN}","agent":"${CONSUL_MANAGEMENT_TOKEN}"}}}'
+    ports:
+      - "127.0.0.1:8500:8500"
+    volumes:
+      - consul-data:/consul/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8500/v1/status/leader | grep -q ':8300'"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Políticas y tokens de Consul; idempotente, corre en cada arranque (discovery/consul/acl-init.sh).
+  consul-init:
+    build: ./discovery/consul
+    container_name: tint-consul-init
+    restart: "no"
+    networks:
+      - app
+    user: consul
+    entrypoint: ["consul-acl-init"]
+    depends_on:
+      env-check:
+        condition: service_completed_successfully
+      consul:
+        condition: service_healthy
+    environment:
+      CONSUL_HTTP_ADDR: http://consul:8500
+      CONSUL_MANAGEMENT_TOKEN: ${CONSUL_MANAGEMENT_TOKEN}
+      CONSUL_REGISTRAR_TOKEN: ${CONSUL_REGISTRAR_TOKEN}
+      CONSUL_GATEWAY_TOKEN: ${CONSUL_GATEWAY_TOKEN}
+      DISCOVERED_SERVICES: *discovered-services
+
+  # Registro por terceros (ADR 0036): cada segundo compara las réplicas que resuelve el DNS de Docker
+  # con lo registrado, registra las nuevas y da de baja las que ya no están. Consul chequea cada
+  # instancia (GET de su /healthz cada 1 s; crítica tras 2 fallos). Los servicios no cambian.
+  registrar:
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+    build: ./discovery/registrar
+    container_name: tint-registrar
+    networks:
+      - app
+    depends_on:
+      env-check:
+        condition: service_completed_successfully
+      consul-init:
+        condition: service_completed_successfully
+    environment:
+      CONSUL_HTTP_ADDR: http://consul:8500
+      CONSUL_HTTP_TOKEN: ${CONSUL_REGISTRAR_TOKEN}
+      REGISTRAR_SERVICES: *discovered-services
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    healthcheck:
+      test: ["CMD", "/registrar", "-healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -792,7 +908,7 @@ services:
 
 # Segmentación de red (Prototipo 3, escenario 3, ADR 0027): una red por capa.
 #   edge  → Presentación y Acceso (gateway, web, emulador de login local).
-#   app   → Servicios (APIs y núcleos).
+#   app   → Servicios (APIs y núcleos) y el registro de servicios (Consul y registrador, ADR 0036).
 #   data  → Datos (PostgreSQL, Redis, MongoDB, MinIO). En producción es `internal: true`
 #           (docker-compose.production.yml); aquí no, porque una red interna no admite los
 #           puertos de depuración que se publican en 127.0.0.1.
@@ -812,3 +928,4 @@ volumes:
   redis-data:
   minio-data:
   mongo-data:
+  consul-data:

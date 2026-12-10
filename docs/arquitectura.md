@@ -48,6 +48,8 @@ flowchart TB
         MEDIA["media-worker<br/>Python + FFmpeg"]
         AN["analytics<br/>Python :8084"]
         VOICE["voice-core<br/>C++ :8085"]
+        REG["registrar<br/>Go · registro de terceros"]
+        CONSUL["consul<br/>registro de servicios :8500"]
     end
 
     subgraph datos["Infraestructura - docker compose"]
@@ -69,6 +71,9 @@ flowchart TB
     GW -- "token check + WebSocket /ws/social" --> SOCIAL
     GW -- "token check + HTTP KPIs" --> AN
     GW -- "token check + WebSocket /ws/voice" --> VOICE
+    GW -- "instancias sanas (consultas bloqueantes, ADR 0036)" --> CONSUL
+    REG -- "registra y da de baja réplicas" --> CONSUL
+    CONSUL -. "chequeo HTTP /healthz" .-> ID
     WEB -. "audio WebRTC P2P entre navegadores, STUN/TURN" .-> TURN
     VOICE -- "revocación, PSUBSCRIBE REVOKED" --> RD
     WEB -- "PUT y GET de vídeo y ambilight.json, URLs firmadas" --> MI
@@ -116,6 +121,11 @@ flowchart LR
 
     subgraph gateway["Gateway"]
         GW["nginx :80/:443 → Caddy :8080<br/>(ADR 0031)"]
+    end
+
+    subgraph discovery["Descubrimiento (ADR 0036)"]
+        CONSUL["Consul<br/>registro de servicios"]
+        REG["registrar"]
     end
 
     subgraph logic["Lógica de aplicación"]
@@ -169,6 +179,9 @@ flowchart LR
     ID -- "C19 · HTTP interno start/stop · deadline 5 s" --> SYNC
     ID -- "C19 · HTTP interno start/stop · deadline 5 s" --> SOCIAL
     ID -- "C19 · HTTP interno start/stop · deadline 5 s" --> AN
+    REG -- "C21 · HTTP agent API · registro y baja de instancias" --> CONSUL
+    GW -- "C22 · HTTP consultas bloqueantes · instancias sanas" --> CONSUL
+    CONSUL -. "C23 · chequeo HTTP /healthz cada 1 s" .-> ID & SYNC & SOCIAL & AN & VC
 ```
 
 **Leyenda**
@@ -190,6 +203,7 @@ flowchart LR
 | Comunicación síncrona solicitud/respuesta | REST/HTTP entre la web, el gateway y las APIs; SQL y S3 para operaciones que requieren respuesta inmediata | Es adecuada para login, tickets, playback, moderación y URLs firmadas, donde el consumidor necesita el resultado antes de continuar. |
 | Mensajería asíncrona y fan-out | Redis Pub/Sub distribuye estado en tiempo real; Redis Streams desacopla `media:uploads` y `analytics:events` con grupos y acuses | Pub/Sub reduce la latencia de réplicas y Streams aporta persistencia temporal, reintentos y `XACK` para trabajos que no deben bloquear los caminos interactivos ([ADR 0003](adr/0003-redis-pubsub-para-fanout-entre-replicas.md), [ADR 0009](adr/0009-procesamiento-asincrono-con-redis-streams.md)). |
 | Separación de almacenes por responsabilidad | PostgreSQL conserva datos relacionales, Redis estado efímero y coordinación, MinIO objetos multimedia y MongoDB metadatos de chat | Cada almacén se usa según sus propiedades y el ownership queda delimitado por servicio; los contenidos y responsabilidades están enumerados en [§6](#6-almacenes-de-datos). |
+| Descubrimiento de servicios: registro, registro de terceros y descubrimiento del lado del servidor | Consul guarda las instancias de cada servicio con su chequeo de salud; el registrador las registra a partir del DNS de Docker y el gateway enruta solo a las sanas ([ADR 0036](adr/0036-service-discovery-con-consul.md)) | Una réplica nueva recibe tráfico solo cuando pasa su chequeo y una caída o colgada sale en segundos, sin recargar Caddy ni tocar el código de los servicios; si Consul cae, el gateway vuelve al DNS de Docker. |
 | WebSocket persistente para tiempo real | Canales Sync, Social y Voz mantienen conexiones bidireccionales, mientras WebRTC transporta el audio entre navegadores | Evita sondeos para eventos interactivos y permite cierres terminales con códigos de dominio (`4001`, `4003`, `4008`, `4010`) cuando el estado debe llegar al cliente ([ADR 0014](adr/0014-upgrade-y-cierre-4xxx-para-estados-terminales.md)). |
 
 Estos estilos se combinan: el gateway y REST resuelven la entrada y las operaciones síncronas; los WebSocket y Redis cubren coordinación en tiempo real; y los Streams aíslan procesamiento que puede ser eventual. La vista distingue el **tipo de conector** de la **capa del componente**, para que un enlace HTTP no se confunda con un bus asíncrono o un almacén.
@@ -218,6 +232,9 @@ Estos estilos se combinan: el gateway y REST resuelven la entrada y las operacio
 | C17 | WebRTC P2P + STUN/TURN | web ↔ web (mesh) · web → coturn | Audio Opus por DTLS-SRTP entre navegadores; ICE con STUN y relay TURN (`coturn` `:3478`) | Asíncrono (medios en tiempo real) | [ADR 0015](adr/0015-voice-core-en-cpp-con-webrtc-p2p.md) |
 | C19 | Orquestación de arranque | identity-api → sync-core, social-core, analytics | `POST`/`DELETE /internal/events/start/{room_id}`; identidad llama en orden y compensa en orden inverso; deadline de 5 s por dependencia; no se publica por Caddy | Síncrono | Issue #75; `services/identity-api/src/modules/eventStart` |
 | C15 | Redis Stream | identity-api, sync-core, social-core, media-worker → analytics | `XADD analytics:events MAXLEN ~ 100000` → `XREADGROUP` grupo `analytics-workers` + `XACK` tras el commit | Asíncrono, best-effort | [contrato-eventos-analitica](contrato-eventos-analitica.md) · [ADR 0010](adr/0010-eventos-de-analitica-sin-pii.md) |
+| C21 | Registro de servicios | registrar → Consul | HTTP `PUT /v1/agent/service/register` y `/deregister/{id}` con el token `tint-registrar` (solo escribe los servicios de `x-discovered-services`); una instancia `nombre-ip` por IP del DNS de Docker, con chequeo HTTP | Síncrono, cada 1 s | [ADR 0036](adr/0036-service-discovery-con-consul.md) · `discovery/registrar` |
+| C22 | Descubrimiento | gateway → Consul | HTTP `GET /v1/health/service/{servicio}?passing=true` con consultas bloqueantes (espera 10 s) y el token `tint-gateway` (solo lectura); plugin `http.reverse_proxy.upstreams.consul`; si Consul no responde, la última lista sana 30 s (`max_stale`) y luego el DNS de Docker | Asíncrono (larga espera) | [ADR 0036](adr/0036-service-discovery-con-consul.md) · `gateway/consul` |
+| C23 | Chequeo de salud | Consul → réplicas de cada servicio descubierto | HTTP `GET /healthz` (identity-api `/api/v1/healthz`) cada 1 s, timeout 1 s, crítica tras 2 fallos; sin pasarlo la instancia no recibe tráfico | Síncrono, periódico | [§8.2](#82-observabilidad-salud-y-logs) · [ADR 0021](adr/0021-observabilidad-salud-y-logs.md) |
 | C20 | Almacén documental | social-core → MongoDB | Driver MongoDB; inserta metadatos sin texto en `social.chat_message_meta`, con índice `{room_id, received_at}` y TTL | Síncrono con escritura diferida | [ADR 0025](adr/0025-metadatos-del-chat-en-mongodb.md) |
 
 #### Handshake WebSocket por el gateway (C0)
@@ -361,6 +378,7 @@ Son los únicos puntos en los que un PR puede necesitar coordinar dos dominios (
 | `TURN_SECRET` | voice-core ↔ coturn | Credenciales TURN efímeras (REST API de TURN), `.env.example` raíz |
 | `MONGO_URI` + colección `social.chat_message_meta` (índice `{room_id, received_at}` y TTL) | social-core ↔ mongodb | Metadatos del chat sin texto, con escritura diferida por la cola `chat:meta:outbox` (SOC-07/DAT-02, [ADR 0025](adr/0025-metadatos-del-chat-en-mongodb.md)); `.env.example` raíz |
 | Puertos locales | infra ↔ web | social-core 8082, sync-core 8083, analytics 8084, voice-core 8085, stream-core 8086 (+ UDP `STREAM_UDP_PORT`), coturn 3478, Firebase Auth Emulator 9099 (solo `127.0.0.1`, desarrollo) (`docker-compose.yml`, `apps/web/.env.example`) |
+| Registro de servicios (`x-discovered-services`: nombre, puerto y ruta de salud) | infra ↔ identity-api, sync-core, social-core, analytics, voice-core, stream-core, web | `docker-compose.yml` · Consul chequea esa ruta y el gateway solo enruta a las instancias que la pasan: cambiar el puerto o la ruta de salud de un servicio exige cambiar la lista ([ADR 0036](adr/0036-service-discovery-con-consul.md)) |
 | Observabilidad y salud (`/healthz` con `status`/`service`; logs JSON a stdout con `LOG_LEVEL` configurable) | Todos los servicios | [ADR 0021](adr/0021-observabilidad-salud-y-logs.md) · [§8.2](#82-observabilidad-salud-y-logs) |
 
 ## 6. Almacenes de datos
@@ -413,6 +431,8 @@ flowchart TB
                 Analytics["«artifact» tint-analytics (Python)"]
                 MediaWorker["«artifact» tint-media-worker (Python/FFmpeg)"]
                 WebSPA["«artifact» tint-web (Nginx / Static Dist)"]
+                Consul["«artifact» tint-consul<br/>(Consul 2.1.1, registro de servicios)"]
+                Registrar["«artifact» tint-registrar (Go)"]
             end
 
             subgraph StorageSubnet ["Private Persistence Subnet"]
@@ -426,6 +446,7 @@ flowchart TB
                 EnvCheck["«artifact» tint-env-check<br/>(Validation Job)"]
                 MinioInit["«artifact» tint-minio-init<br/>(Bucket Setup)"]
                 MongoInit["«artifact» tint-mongo-init<br/>(Role Setup)"]
+                ConsulInit["«artifact» tint-consul-init<br/>(ACL Setup)"]
                 AuthEmulator["«artifact» tint-firebase-auth-emulator<br/>(Dev Only)"]
             end
 
@@ -436,6 +457,7 @@ flowchart TB
                 VolMDB[("mongo-data")]
                 VolGW1[("gateway-data")]
                 VolGW2[("gateway-config")]
+                VolCN[("consul-data")]
             end
         end
     end
@@ -453,10 +475,14 @@ flowchart TB
     MongoDB --- VolMDB
     Gateway --- VolGW1
     Gateway --- VolGW2
+    Consul --- VolCN
 
     %% Docker Internal Connections
     Gateway ==>|"Internal Bridge: Traffic Routing"| IdentityAPI
     Gateway ==>|"Internal Bridge: Traffic Routing"| WebSPA
+    Gateway ==>|"Internal Bridge: Service Discovery (HTTP :8500)"| Consul
+    Registrar ==>|"Internal Bridge: Service Registration (HTTP :8500)"| Consul
+    ConsulInit -.- Consul
     IdentityAPI -.->|"Outbound HTTPS"| GoogleJWKS
     SocialCore -.->|"Outbound HTTPS"| GoogleJWKS
 ```
@@ -472,8 +498,8 @@ flowchart TB
 
 - **Contenedores de aplicación:** `web` construye la SPA y la sirve con nginx en `5173`; `identity-api` compila Node 22, aplica las migraciones y escucha en `8081`; `stream-core` expone WHIP/WHEP en `8086` y su puerto UDP. El gateway usa los nombres internos de todos los upstreams.
 - **Servicios externos:** Firebase Auth es el proveedor de identidad en producción; el contenedor `firebase-auth-emulator` solo habilita el login local de desarrollo. Caddy solicita certificados públicos a Let's Encrypt mediante ACME; en local puede usar el certificado autofirmado de Caddy.
-- **Orden de arranque** (`depends_on`): `env-check` valida `.env` antes de crear servicios; `minio-init` espera a que MinIO esté sano; `mongo-init` espera a MongoDB sano; `identity-api` y `media-worker` esperan a PostgreSQL, Redis y el bucket; analytics espera a PostgreSQL y Redis; los canales esperan a Redis.
-- **Salud y métricas:** gateway, web, identity-api, analytics, social-core, sync-core, voice-core y stream-core tienen healthcheck; media-worker se comprueba mediante su endpoint HTTP interno en `:8088`, sin publicarlo al host. Solo sync-core expone `/metrics` (Prometheus). `env-check`, `minio-init` y `mongo-init` son tareas de una sola ejecución y deben terminar correctamente.
+- **Orden de arranque** (`depends_on`): `env-check` valida `.env` antes de crear servicios; `consul-init` espera a Consul sano y el registrador a que `consul-init` termine (el gateway no espera a Consul: sin él enruta por el DNS de Docker, [ADR 0036](adr/0036-service-discovery-con-consul.md)); `minio-init` espera a que MinIO esté sano; `mongo-init` espera a MongoDB sano; `identity-api` y `media-worker` esperan a PostgreSQL, Redis y el bucket; analytics espera a PostgreSQL y Redis; los canales esperan a Redis.
+- **Salud y métricas:** gateway, web, identity-api, analytics, social-core, sync-core, voice-core, stream-core, consul y registrar tienen healthcheck; media-worker se comprueba mediante su endpoint HTTP interno en `:8088`, sin publicarlo al host. Solo sync-core expone `/metrics` (Prometheus). `env-check`, `minio-init`, `mongo-init`, `identity-migrate` y `consul-init` son tareas de una sola ejecución y deben terminar correctamente.
 - **Réplicas:** compose levanta **una** réplica de cada servicio. El diseño soporta N réplicas de sync-core y social-core (Pub/Sub, CAS y `HSETNX` entre réplicas); voice-core solo admite **una** (membresía en memoria, [dominio-voz §9](dominio-voz.md#9-limitaciones-conocidas)). No hay balanceador ni configuración multirréplica en el repositorio.
 - **Patrones documentados:** despliegue un contenedor por servicio, entrada única HTTPS mediante gateway, jobs one-shot de validación/inicialización, persistencia con volúmenes Docker, healthchecks de liveness, servicios externos para identidad y certificados, `network_mode: host` para coturn y réplicas horizontales previstas solo donde Redis permite compartir estado.
 
@@ -481,7 +507,10 @@ flowchart TB
 | :--- | :--- | :--- | :--- | :--- |
 | `tint-env-check` | Imagen `alpine:3.20`, tarea de validación que termina | — | — | Secretos y niveles de log requeridos |
 | `tint-reverse-proxy` | Imagen propia (`reverse-proxy/Dockerfile`): nginx 1.27.5; borde TLS, HSTS, cabeceras, límite por IP y `/tint-media/*` → MinIO ([ADR 0031](adr/0031-nginx-en-el-borde-y-caddy-como-router.md)) | 80 → 80 · 443 → 443 | `edge-certs:/etc/nginx/certs` | `GATEWAY_HOST`, `GATEWAY_HTTPS_PORT`, `EDGE_RATE_PER_IP`, `EDGE_BURST_PER_IP` |
-| `tint-gateway` | Imagen propia (`gateway/Dockerfile`): Caddy 2.9.1 con `caddy-ratelimit` v0.1.0 ([ADR 0028](adr/0028-limites-y-cabeceras-de-seguridad-en-el-gateway.md)); router interno HTTP `:8080`, `forward_auth`, límite por usuario | ninguno (interno) | `gateway-data:/data` · `gateway-config:/config` | upstreams `*_UPSTREAM`, `GATEWAY_LOG_LEVEL` |
+| `tint-gateway` | Imagen propia (`gateway/Dockerfile`): Caddy 2.9.1 con `caddy-ratelimit` v0.1.0 ([ADR 0028](adr/0028-limites-y-cabeceras-de-seguridad-en-el-gateway.md)) y el plugin de upstreams `consul` (`gateway/consul`, [ADR 0036](adr/0036-service-discovery-con-consul.md)); router interno HTTP `:8080`, `forward_auth`, límite por usuario | ninguno (interno) | `gateway-data:/data` · `gateway-config:/config` | `CONSUL_HTTP_ADDR`, `CONSUL_HTTP_TOKEN` (de `CONSUL_GATEWAY_TOKEN`), upstreams de respaldo `*_UPSTREAM`, `GATEWAY_LOG_LEVEL` |
+| `tint-consul` | Imagen propia (`discovery/consul/Dockerfile`): `hashicorp/consul:2.1.1`, un servidor con ACL en deny, sin DNS ni Connect ([ADR 0036](adr/0036-service-discovery-con-consul.md)) | `127.0.0.1:8500` → 8500 (API y UI, solo desarrollo; producción no publica) | `consul-data:/consul/data` | `CONSUL_MANAGEMENT_TOKEN` (en `CONSUL_LOCAL_CONFIG`), `LOG_LEVEL` |
+| `tint-consul-init` | Misma imagen, se ejecuta una vez tras Consul sano: crea o actualiza las políticas y los tokens `tint-registrar` y `tint-gateway` (y borra los anteriores al rotar) | — | — | `CONSUL_MANAGEMENT_TOKEN`, `CONSUL_REGISTRAR_TOKEN`, `CONSUL_GATEWAY_TOKEN`, `DISCOVERED_SERVICES` |
+| `tint-registrar` | Imagen propia (`discovery/registrar/Dockerfile`): Go estático sobre `scratch`, usuario 65534; registra cada réplica del DNS de Docker en Consul con su chequeo de salud | — | — | `CONSUL_HTTP_TOKEN` (de `CONSUL_REGISTRAR_TOKEN`), `REGISTRAR_SERVICES`, `LOG_LEVEL` |
 | `tint-postgres` | Imagen `postgres:16-alpine` | 5432 → 5432 | `postgres-data:/var/lib/postgresql/data` | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` |
 | `tint-redis` | Imagen `redis:7-alpine` (`--appendonly yes`) | 6379 → 6379 | `redis-data:/data` | — |
 | `tint-minio` | Imagen `pgsty/minio` fijada por digest SHA-256 (la oficial no está disponible) | 9000 → 9000 (API) · 9001 → 9001 (consola) | `minio-data:/data` | `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `MINIO_API_CORS_ALLOW_ORIGIN` (de `MINIO_CORS_ALLOW_ORIGIN`) |
@@ -547,7 +576,7 @@ flowchart LR
 ### 7.4 Gestión de secretos y variables de entorno (OPS-05, ADR 0022)
 
 Ningún secreto del sistema se versiona en Git ni se hornea en capas de las imágenes Docker:
-- **Almacenamiento y paso**: los secretos (`POSTGRES_PASSWORD`, `MINIO_ROOT_PASSWORD`, `MONGO_ROOT_PASSWORD`, `MONGO_URI`, `JWT_SECRET`, `TURN_SECRET`, `INTERNAL_API_SECRET`, y desde ADR 0025 `MONGO_APP_PASSWORD` y `CHAT_META_PEPPER`) se configuran en `.env` (ignorado en `.gitignore` y excluido en `.dockerignore`). Compose los inyecta al crear o arrancar cada contenedor.
+- **Almacenamiento y paso**: los secretos (`POSTGRES_PASSWORD`, `MINIO_ROOT_PASSWORD`, `MONGO_ROOT_PASSWORD`, `MONGO_URI`, `JWT_SECRET`, `TURN_SECRET`, `INTERNAL_API_SECRET`, desde ADR 0025 `MONGO_APP_PASSWORD` y `CHAT_META_PEPPER`, y desde ADR 0036 los tokens de Consul `CONSUL_MANAGEMENT_TOKEN`, `CONSUL_REGISTRAR_TOKEN` y `CONSUL_GATEWAY_TOKEN`, UUID distintos que `env-check` valida) se configuran en `.env` (ignorado en `.gitignore` y excluido en `.dockerignore`). Compose los inyecta al crear o arrancar cada contenedor.
 - **Fail-closed en arranque**: el servicio `tint-env-check` comprueba que ninguna variable secreta obligatoria esté vacía. Si falta alguna, el stack no arranca. El mensaje indica ejecutar `make env-sync` (`scripts/env_sync.py`), que crea `.env` o le añade solo las variables que falten de `.env.example`, sin tocar las existentes; `make up` lo ejecuta antes de `docker compose up -d --build`. Es para desarrollo: en producción los secretos se definen a mano.
 - **Sin fallbacks inseguros**: `docker-compose.yml` interpola secretos como `${VAR}` sin alternativas `:-dev-...`.
 - **Actualización de secretos**: Docker Compose no relee el archivo `.env` del host tras una edición al hacer `docker restart`. La regla operativa para aplicar un secreto actualizado sin reconstruir imágenes es:
@@ -568,7 +597,7 @@ Cada capa tiene su red de Compose y cada servicio entra solo en las que necesita
 | Red | Capa | Miembros |
 | :--- | :--- | :--- |
 | `edge` | Presentación y Acceso | gateway, web, emulador de login local |
-| `app` | Servicios | gateway, web (salto S1), identity-api y los núcleos |
+| `app` | Servicios | gateway, web (salto S1), identity-api, los núcleos y el registro de servicios (consul, consul-init, registrar; [ADR 0036](adr/0036-service-discovery-con-consul.md)) |
 | `data` | Datos | PostgreSQL, Redis, MongoDB, MinIO y los servicios que los usan; en producción es `internal: true` |
 | `media` | Medios | MinIO y gateway (URLs firmadas) |
 
@@ -590,13 +619,19 @@ Cada capa tiene su red de Compose y cada servicio entra solo en las que necesita
 | PostgreSQL | 5432 (solo `127.0.0.1`) | no se publica en producción |
 | Redis | 6379 (solo `127.0.0.1`) | no se publica en producción |
 | MinIO | 9000 (API) · 9001 (consola, solo `127.0.0.1`) | en producción ninguno: los vídeos salen por `https://<host>/tint-media/*` ([ADR 0031](adr/0031-nginx-en-el-borde-y-caddy-como-router.md)) |
+| Consul | 8500 (solo `127.0.0.1`) | API y UI del registro de servicios con `CONSUL_MANAGEMENT_TOKEN` ([ADR 0036](adr/0036-service-discovery-con-consul.md)); no se publica en producción |
 | MongoDB | 27017 (solo `127.0.0.1`) | `docker compose` (metadatos del chat; social-core); no se publica en producción |
 
 El servicio `reverse-proxy` (nginx) publica `80/443` como entrada única: redirige HTTP a
 HTTPS, termina TLS y sirve `/tint-media/*` desde MinIO ([ADR 0031](adr/0031-nginx-en-el-borde-y-caddy-como-router.md)).
 Todo lo demás pasa a `gateway` (Caddy, HTTP `:8080` interno), que mantiene el contrato público de rutas:
 
-| Ruta pública | Servicio | Upstream configurable |
+Las instancias de cada servicio salen del registro (Consul, [ADR 0036](adr/0036-service-discovery-con-consul.md)): el
+gateway solo enruta a las que pasan su chequeo de salud. La variable de cada fila es el **respaldo**:
+el nombre en el DNS de Docker que Caddy usa si Consul no responde por más de 30 s o el servicio no
+tiene instancias sanas.
+
+| Ruta pública | Servicio | Respaldo configurable |
 | :--- | :--- | :--- |
 | `/api/*` (excepto analytics y voz) | identity-api | `IDENTITY_API_HOST` + `IDENTITY_API_PORT` (réplicas balanceadas, ADR 0032) |
 | `/api/v1/rooms/{id}/kpis`, `/reactions/heatmap`, `/timeline` | analytics | `ANALYTICS_UPSTREAM` |
@@ -608,8 +643,9 @@ Todo lo demás pasa a `gateway` (Caddy, HTTP `:8080` interno), que mantiene el c
 | `/ws/voice` | voice-core | `VOICE_CORE_UPSTREAM` |
 
 Los clientes usan estas rutas públicas; para añadir un servicio se incorpora su
-matcher y upstream en `gateway/Caddyfile`, y para moverlo se cambia únicamente
-la variable `*_UPSTREAM` del gateway. Las rutas no reconocidas responden 404.
+matcher, su upstream de respaldo y `import discovered <servicio>` en `gateway/Caddyfile`, y se
+añade a `x-discovered-services` en `docker-compose.yml` (nombre, puerto y ruta de salud) para que el
+registrador lo registre. Las rutas no reconocidas responden 404.
 La SPA se compila para usar `/api/v1` y las rutas `/ws/*` relativas: en una
 página HTTPS construye conexiones `wss://` con el mismo host público, sin
 conocer los puertos internos de los servicios. El Compose base conserva puertos
@@ -673,6 +709,8 @@ Cada contenedor expone una sonda de salud liveness (`/healthz`) y emite registro
 | `voice-core` | `GET /healthz` | `{"status":"ok","service":"voice-core"}` | `curl -fs` |
 | `stream-core` | `GET /healthz` | `{"status":"ok","service":"stream-core"}` | `curl -fs` |
 | `coturn` | — (protocolo STUN) | — | `turnutils_stunclient -p 3478 127.0.0.1` |
+| `registrar` | `GET /healthz` en `:8090` | `{"status":"ok","service":"registrar","consul":"ok","instances":N}`; 503 solo si su bucle deja de completar pasadas (`consul` dice si la última pudo escribir) | `/registrar -healthcheck` |
+| `consul` | `GET /v1/status/leader` (sin token) | dirección del líder (`…:8300`) | `wget -qO-` + `grep` |
 
 `/healthz` es una sonda de **liveness** (proceso vivo y receptivo a HTTP/red). No consulta bases de datos ni dependencias externas ([ADR 0021](adr/0021-observabilidad-salud-y-logs.md)).
 
@@ -741,6 +779,11 @@ Campos obligatorios: `timestamp` (ISO UTC con ms), `level` (`debug|info|warn|err
 | [0026](adr/0026-app-android-nativa-kotlin.md) | App Android nativa en Kotlin |
 | [0027](adr/0027-segmentacion-de-red-por-capas.md) | Segmentación de red: una red de Compose por capa |
 | [0028](adr/0028-limites-y-cabeceras-de-seguridad-en-el-gateway.md) | Límites de tasa y de tamaño y cabeceras de seguridad en el gateway (propuesta) |
+| [0029](adr/0029-hsts-y-canal-seguro-en-el-gateway.md) | HSTS en el gateway para cerrar el canal seguro (Escenario 1) |
+| [0030](adr/0030-tickets-por-servicio-minimo-privilegio.md) | Un ticket por servicio: audiencia propia y mínimo privilegio (Escenario 4) |
+| [0031](adr/0031-nginx-en-el-borde-y-caddy-como-router.md) | nginx en el borde y Caddy como router interno |
+| [0032](adr/0032-resiliencia-replicas-y-salud.md) | Resiliencia: réplicas de identity-api, salud y conmutación por error |
+| [0036](adr/0036-service-discovery-con-consul.md) | Descubrimiento de servicios con Consul (R2) (propuesta) |
 
 ## 11. Documentación por servicio
 

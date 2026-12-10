@@ -5,7 +5,8 @@ Nunca modifica ni borra las variables que ya están en .env (aunque estén vací
 env-check). Los valores añadidos son los de desarrollo de la plantilla. Excepción (escenario 4,
 ADR 0030): JWT_SECRET, TURN_SECRET e INTERNAL_API_SECRET vienen vacíos en la plantilla y se
 generan al azar; si un .env viejo aún trae el valor de ejemplo (`*change-in-prod*`), se reemplaza
-porque los servicios ya no arrancan con él. Lo usa `make up` antes de
+porque los servicios ya no arrancan con él. Los tokens de Consul (ADR 0036) también se generan:
+UUID al azar, porque Consul solo acepta SecretID con ese formato. Lo usa `make up` antes de
 arrancar; sin make: `python scripts/env_sync.py`. No lo uses en producción: allí los secretos se
 definen a mano (ADR 0022).
 
@@ -17,13 +18,17 @@ from __future__ import annotations
 import re
 import secrets
 import sys
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 KEY = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
 SECRET_HINTS = ("PASSWORD", "SECRET", "PEPPER", "TOKEN", "URI")
 # Secretos que env-check exige fuertes (>= 32 bytes, sin marcador de ejemplo).
-GENERATED_SECRETS = ("JWT_SECRET", "TURN_SECRET", "INTERNAL_API_SECRET")
+HEX_SECRETS = ("JWT_SECRET", "TURN_SECRET", "INTERNAL_API_SECRET")
+# Tokens de Consul (ADR 0036): UUID distintos (SecretID de cada token del registro).
+UUID_SECRETS = ("CONSUL_MANAGEMENT_TOKEN", "CONSUL_REGISTRAR_TOKEN", "CONSUL_GATEWAY_TOKEN")
+GENERATED_SECRETS = HEX_SECRETS + UUID_SECRETS
 SAMPLE_MARKERS = ("change-in-prod", "change-me", "changeme")
 
 
@@ -46,6 +51,11 @@ def is_sample(value: str) -> bool:
     return any(marker in lowered for marker in SAMPLE_MARKERS)
 
 
+def generate(key: str) -> str:
+    """Valor aleatorio para un secreto generado: UUID para los tokens de Consul, 32 bytes hex el resto."""
+    return str(uuid.uuid4()) if key in UUID_SECRETS else secrets.token_hex(32)
+
+
 def fill_generated(line: str) -> str:
     """Pone un secreto aleatorio en las líneas de GENERATED_SECRETS que vengan vacías o de ejemplo."""
     match = KEY.match(line)
@@ -54,7 +64,7 @@ def fill_generated(line: str) -> str:
     value = line.split("=", 1)[1]
     if value.strip() and not is_sample(value):
         return line
-    return f"{match.group(1)}={secrets.token_hex(32)}"
+    return f"{match.group(1)}={generate(match.group(1))}"
 
 
 def replace_sample_secrets(text: str) -> tuple[str, list[str]]:

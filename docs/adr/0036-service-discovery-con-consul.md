@@ -1,0 +1,93 @@
+# ADR 0036 — Descubrimiento de servicios con Consul (R2)
+
+| Campo | Valor |
+| :--- | :--- |
+| **Estado** | Propuesta (reemplaza el DNS de Docker como origen de las réplicas: `dynamic a` del punto 2 de [ADR 0032](0032-resiliencia-replicas-y-salud.md)) |
+| **Fecha** | 2026-12-09 |
+| **Dominios afectados** | Infraestructura (`discovery/`, `gateway/consul/`, `gateway/Caddyfile`, `gateway/Dockerfile`, `docker-compose.yml`, `docker-compose.production.yml`, `.env.example`, `scripts/env_sync.py`, `scripts/observability_smoke.py`, `bench/`, CI) |
+
+## Contexto
+Escenario 2 de confiabilidad del Prototipo 4 (T10, R2): cuando una réplica aparece o se cae, el gateway debe enterarse sin intervención. La medida de respuesta es el **tiempo hasta que una réplica nueva recibe tráfico y hasta que una caída sale de la rotación**. Lo que faltaba: un registro explícito con salud, los servicios registrados y el gateway resolviendo por el registro en vez de por el DNS fijo de Docker.
+
+Hasta ahora Caddy encontraba las réplicas de identity-api con `dynamic a` (DNS de Docker, refresco cada 5 s), y los demás servicios con un nombre fijo (`*_UPSTREAM`). El DNS de Docker lista todo contenedor en marcha en la red y no sabe nada de su salud:
+- **Una réplica nueva** entra al DNS al arrancar, antes de escuchar: Caddy le manda peticiones que fallan (conexión rechazada) hasta que Node termina de arrancar. Se salvan por el reintento de ADR 0032, pero cuestan latencia y pueden sacarla 10 s de rotación por la salud pasiva.
+- **Una réplica colgada** (proceso vivo que no responde: bloqueo, `docker pause`, máquina saturada) sigue en el DNS. Solo la saca la salud pasiva de Caddy después de 3 fallos, y cada fallo cuesta el `response_header_timeout` de 5 s.
+- **Una réplica caída** sale del DNS, pero Caddy tarda hasta 5 s más en refrescar su lista.
+- El healthcheck de Compose no cambia nada de esto: Docker no saca del DNS a un contenedor `unhealthy`.
+
+## Decisión
+Un **registro de servicios** (Consul) con **registro de terceros** (un registrador) y **descubrimiento del lado del servidor** (el gateway consulta el registro y enruta).
+
+```mermaid
+flowchart LR
+    DNS["DNS de Docker"] -- "réplicas en marcha (cada 1 s)" --> REG["registrar<br/>(discovery/registrar)"]
+    REG -- "HTTP · registra y da de baja · token tint-registrar" --> C[("Consul 2.1.1<br/>red app · ACL deny")]
+    C -. "chequeo HTTP /healthz cada 1 s" .-> S["réplicas de cada servicio"]
+    GW["gateway Caddy<br/>plugin consul"] -- "HTTP · consultas bloqueantes · solo instancias sanas · token tint-gateway" --> C
+    GW == "HTTP / WebSocket" ==> S
+```
+
+1. **Consul como registro** (`discovery/consul/`, imagen `hashicorp/consul:2.1.1` con `server.hcl` y el script de ACL): un servidor (`bootstrap_expect = 1`) en la red `app`, ACL con `default_policy = "deny"`, sin DNS (`ports.dns = -1`), sin Connect y con la UI. Su estado vive en el volumen `consul-data`. En desarrollo la API y la UI quedan en `127.0.0.1:8500` (con `CONSUL_MANAGEMENT_TOKEN`); el override de producción no publica nada.
+   - Va en `app` y no en `data`: el gateway debe alcanzarlo y no entra a `data` (ADR 0027). nginx (`edge`) no lo alcanza.
+   - Un solo servidor: el registro es una dependencia blanda (punto 5) y perderlo no corta el servicio. Tres servidores para tener quórum serían tres contenedores más sin ganancia a esta escala.
+2. **Registro de terceros: el registrador** (`discovery/registrar/`, Go sin dependencias, imagen `scratch` de unos 8 MB, usuario 65534). Cada segundo resuelve en el DNS de Docker cada servicio de la lista `x-discovered-services` de `docker-compose.yml` (nombre, puerto y ruta de salud) y concilia Consul con lo que ve:
+   - Registra cada IP nueva como una instancia `nombre-ip` (etiqueta `tint`, meta `registered_by=tint-registrar`). Le pone un chequeo HTTP `GET http://ip:puerto/ruta` cada 1 s, con timeout de 1 s. La marca crítica tras 2 fallos seguidos y Consul la borra si sigue crítica 1 min. La instancia nace **crítica**: no recibe tráfico hasta pasar su chequeo.
+   - Da de baja las instancias cuya IP salió del DNS, y las suyas de servicios que ya no están en la lista.
+   - Ante un error transitorio de DNS no toca ese servicio. Al apagarse no da de baja nada: lo registrado se queda y Consul lo sigue chequeando.
+   - En su primera pasada completa vuelve a registrar todas sus instancias, aunque no hayan cambiado. Hace falta porque el agente de Consul sincroniza cada registro con el catálogo usando **el token con que se registró**. Medido: tras rotar el token, el chequeo del agente pasó a crítico pero el catálogo, que es lo que lee el gateway, siguió dando la instancia como sana. Volver a registrar conserva el estado del chequeo, así que no hay parpadeo.
+   - `/healthz` es la sonda de liveness de su bucle (ADR 0021): da 503 solo si el bucle deja de completar pasadas, no si Consul no responde. El campo `consul` (`ok`/`error`) informa si la última pasada pudo escribir. Logs JSON con `timestamp`, `level`, `service`, `message`.
+   - Por qué un registrador y no autorregistro: TINT tiene servicios en Go, Node, Python y C++. El autorregistro exigiría un cliente de Consul y un token en cada uno; con el registrador ningún servicio cambia.
+3. **El gateway enruta por el registro.** Caddy lleva compilado el plugin `http.reverse_proxy.upstreams.consul` (`gateway/consul/`). El plugin sigue `GET /v1/health/service/<servicio>?passing=true` con **consultas bloqueantes** (espera de 10 s): un cambio en Consul llega a Caddy en cuanto Consul lo ve, sin recargar la configuración (una recarga cerraría los WebSocket).
+   - El snippet `(discovered)` del `Caddyfile` lo usan todas las rutas a servicios descubiertos. Para identity-api, tanto su ruta como `forward_auth`; además sync-core, social-core, analytics, voice-core, stream-core y web.
+   - El log de acceso añade `upstream`: la instancia que atendió cada petición.
+   - nginx no cambia: su único upstream es Caddy. Las llamadas entre servicios (p. ej. identity-api → sync-core) siguen por el DNS de Docker: van a servicios de una sola instancia y quedan fuera del escenario.
+4. **ACL de mínimo privilegio.** `consul-init` es un contenedor de un solo uso, con la misma imagen y el usuario `consul`. Con el token de gestión crea o actualiza las políticas y los tokens:
+   - `tint-registrar`: `service "<nombre>" { policy = "write" }` solo para los servicios de la lista.
+   - `tint-gateway`: `service "<nombre>" { policy = "read" }` y `node_prefix "" { policy = "read" }`.
+   - Cada token usa como SecretID el valor de `.env`: `CONSUL_MANAGEMENT_TOKEN`, `CONSUL_REGISTRAR_TOKEN` y `CONSUL_GATEWAY_TOKEN`. Son UUID distintos; `make env-sync` los genera y en producción se generan con `uuidgen`. `env-check` rechaza un valor que no sea UUID, el UUID nulo o uno repetido (sin eso, el token del registrador podría ser el de gestión).
+   - Rotación: se cambia el valor en `.env` y se vuelve a correr `consul-init`, que actualiza el token y borra el anterior de ese rol.
+   - Ningún token va en argv: viaja en un archivo de cabeceras. El del gateway va como `{env.CONSUL_HTTP_TOKEN}`, que se resuelve en cada consulta y no queda en la configuración JSON de Caddy.
+   - Solo `consul` y `consul-init` reciben el token de gestión. Sin token no se lee nada: el anónimo ve `{}`.
+5. **Respaldo por DNS (dependencia blanda).** El gateway no espera a Consul (no hay `depends_on`).
+   - Si Consul no responde, el plugin sigue usando la última lista sana durante `max_stale` (30 s).
+   - Pasado ese tiempo, o si el servicio no tiene instancias sanas, Caddy usa el upstream estático de la ruta: el nombre del servicio en el DNS de Docker, como antes (`IDENTITY_API_HOST:IDENTITY_API_PORT`, `*_UPSTREAM`). Esas variables pasan a ser el respaldo.
+   - En ese modo identity-api es un solo upstream (el nombre), y Caddy registra un ERROR por petición (`failed getting dynamic upstreams; falling back to static upstreams`).
+6. **Sin cambios en ADR 0032:** `lb_policy least_conn`, `lb_try_duration 8s`, la salud pasiva y los timeouts quedan igual. R2 solo cambia de dónde salen las instancias.
+
+## Verificación
+_Pendiente: resultados de `make e2e-discovery`._
+
+## Alternativas consideradas
+| Alternativa | Por qué no |
+| :--- | :--- |
+| Seguir con el DNS de Docker y salud activa en Caddy | Caddy no corre salud activa sobre upstreams dinámicos, y con upstreams estáticos habría que listar cada réplica a mano (no sigue al `--scale`). El DNS de Docker no sabe de salud. |
+| `dynamic srv` de Caddy contra el DNS de Consul | No necesita plugin, pero sondea con `refresh` en vez de consultas bloqueantes y abre el DNS de Consul. Una consulta DNS no lleva token: el token por defecto del agente tendría que poder leer los servicios, y cualquiera en `app` los leería. |
+| Autorregistro en cada servicio | Un cliente de Consul y un token en Go, Node, Python y C++; cada servicio cambiaría y tendría un secreto más. |
+| registrator (gliderlabs) | Sin versiones desde 2016 y necesita el socket de Docker, que equivale a root en el host. El registrador solo usa el DNS que ya tiene todo contenedor. |
+| etcd o ZooKeeper | Solo tienen claves con TTL (etcd) o nodos efímeros (ZooKeeper): el chequeo de salud habría que construirlo encima. Consul trae catálogo, chequeos, ACL y consultas bloqueantes. |
+| Consul Connect (service mesh) | Sidecars, mTLS y una autoridad de certificados: mucho más de lo que pide el escenario. Se puede añadir después sobre este registro. |
+| nginx resolviendo por Consul | Su único upstream es Caddy, un contenedor sin réplicas que descubrir; tendría que entrar a `app` (ADR 0027). |
+| Docker Swarm o Kubernetes | Cambian la plataforma de despliegue (Compose, ADR 0017). |
+
+## Consecuencias
+**Positivas**
+- Una réplica recibe tráfico solo cuando pasa su chequeo, y una colgada (aún en el DNS) sale en segundos en vez de esperar la salud pasiva con timeouts de 5 s.
+- Los cambios llegan a Caddy sin recargar la configuración: los WebSocket abiertos no se cortan.
+- El registro muestra cada instancia y su salud (UI de Consul en http://127.0.0.1:8500 con el token de gestión).
+- Ningún servicio cambia su código. Solo el registrador y el gateway tienen tokens del registro, cada uno con el mínimo permiso.
+
+**Negativas**
+- Tres contenedores más (`consul`, `consul-init` de un solo uso y `registrar`) y tres secretos más en `.env`.
+- Con Consul caído más de 30 s, identity-api pierde la granularidad por réplica y Caddy registra un ERROR por petición hasta que Consul vuelve.
+- El registrador sondea el DNS cada segundo: registrar o dar de baja tarda hasta 1 s más que el cambio en Docker.
+
+**Riesgos**
+- Un solo servidor de Consul: si su volumen se pierde, el registrador vuelve a registrar todo en su siguiente pasada, pero hay que volver a correr `consul-init` para recrear los tokens.
+- Una réplica en bucle de reinicios queda registrada como crítica (sin tráfico) y Consul la borra tras 1 min crítica (el mínimo de Consul).
+- Al rotar un token hay que recrear `consul-init` y luego el registrador o el gateway con el valor nuevo.
+
+## Referencias
+- Código: `discovery/consul/`, `discovery/registrar/`, `gateway/consul/`, `gateway/Caddyfile`, `gateway/Dockerfile`, `docker-compose.yml`, `docker-compose.production.yml`, `scripts/env_sync.py`
+- Pruebas: `gateway/tests/test_service_discovery.py` (contrato estático), `gateway/tests/test_discovery_bench.py`, `bench/discovery.py` (`make e2e-discovery`, de extremo a extremo con Docker), pruebas Go de `gateway/consul` y `discovery/registrar`
+- Documentos: [arquitectura §7.1, §7.6 y §8.2](../arquitectura.md), Plan de entrega del Prototipo 4 (T10)
+- Patrones: Service Registry, Third-Party Registration, Server-Side Discovery y Health Check API (C. Richardson, *Microservices Patterns*)

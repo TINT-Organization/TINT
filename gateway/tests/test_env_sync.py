@@ -66,6 +66,26 @@ class EnvSyncTests(unittest.TestCase):
         self.mod.sync(other, self.example)
         self.assertNotIn(first.group(1), other.read_text(encoding="utf-8"), "cada .env tiene su propio secreto")
 
+    def test_generates_a_distinct_uuid_for_each_consul_token(self):
+        # ADR 0036: Consul solo acepta SecretID con formato UUID y env-check exige que sean distintos.
+        self.example.write_text(
+            EXAMPLE + "CONSUL_MANAGEMENT_TOKEN=\nCONSUL_REGISTRAR_TOKEN=\nCONSUL_GATEWAY_TOKEN=\n", encoding="utf-8"
+        )
+        self.mod.sync(self.env, self.example)
+        content = self.env.read_text(encoding="utf-8")
+        uuid = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+        tokens = [re.search(rf"(?m)^{key}=({uuid})$", content) for key in self.mod.UUID_SECRETS]
+        self.assertTrue(all(tokens), content)
+        self.assertEqual(len({token.group(1) for token in tokens}), 3)
+
+    def test_adds_consul_tokens_to_an_env_that_predates_them(self):
+        self.env.write_text(f"POSTGRES_PASSWORD=x\nJWT_SECRET={OWN_JWT}\n", encoding="utf-8")
+        self.example.write_text(EXAMPLE + "CONSUL_GATEWAY_TOKEN=\n", encoding="utf-8")
+        added = self.mod.sync(self.env, self.example)
+        self.assertIn("CONSUL_GATEWAY_TOKEN", added)
+        self.assertRegex(self.env.read_text(encoding="utf-8"), r"(?m)^CONSUL_GATEWAY_TOKEN=[0-9a-f-]{36}$")
+        self.assertIn(f"JWT_SECRET={OWN_JWT}\n", self.env.read_text(encoding="utf-8"), "lo existente no se toca")
+
     def test_replaces_sample_secrets_left_by_an_old_template(self):
         self.env.write_text(f"JWT_SECRET=dev-secret-change-in-prod\nTURN_SECRET={OWN_TURN}\n", encoding="utf-8")
         replaced = self.mod.sync(self.env, self.example)

@@ -20,7 +20,12 @@ ENV_EXAMPLE = ROOT / ".env.example"
 GITLEAKS_TOML = ROOT / ".gitleaks.toml"
 ADR = ROOT / "docs" / "adr" / "0022-secretos-por-variables-de-entorno.md"
 # Los secretos se documentan en ADR 0022 y en los ADR que añaden secretos nuevos.
-SECRET_ADRS = (ADR, ROOT / "docs" / "adr" / "0025-metadatos-del-chat-en-mongodb.md")
+SECRET_ADRS = (
+    ADR,
+    ROOT / "docs" / "adr" / "0025-metadatos-del-chat-en-mongodb.md",
+    ROOT / "docs" / "adr" / "0036-service-discovery-con-consul.md",
+)
+CONSUL_TOKENS = ("CONSUL_MANAGEMENT_TOKEN", "CONSUL_REGISTRAR_TOKEN", "CONSUL_GATEWAY_TOKEN")
 
 REQUIRED_SECRETS = (
     "POSTGRES_PASSWORD",
@@ -32,6 +37,7 @@ REQUIRED_SECRETS = (
     "INTERNAL_API_SECRET",
     "MONGO_APP_PASSWORD",
     "CHAT_META_PEPPER",
+    *CONSUL_TOKENS,
 )
 
 DOCKERFILES = [
@@ -44,6 +50,9 @@ DOCKERFILES = [
     ROOT / "services" / "media-worker" / "Dockerfile",
     ROOT / "services" / "voice-core" / "Dockerfile",
     ROOT / "services" / "stream-core" / "Dockerfile",
+    ROOT / "gateway" / "Dockerfile",
+    ROOT / "discovery" / "consul" / "Dockerfile",
+    ROOT / "discovery" / "registrar" / "Dockerfile",
 ]
 
 
@@ -99,6 +108,7 @@ class SecretsContractTests(unittest.TestCase):
             "INTERNAL_API_SECRET",
             "MONGO_APP_PASSWORD",
             "CHAT_META_PEPPER",
+            *CONSUL_TOKENS,
         ):
             pattern = rf"\$\{{{secret}:-[^}}]*\}}"
             matches = re.findall(pattern, raw_compose)
@@ -118,6 +128,7 @@ class SecretsContractTests(unittest.TestCase):
             "MONGO_ROOT_PASSWORD",
             "MONGO_APP_PASSWORD",
             "CHAT_META_PEPPER",
+            *CONSUL_TOKENS,
         )
         for dockerfile in DOCKERFILES:
             self.assertTrue(dockerfile.exists(), f"No existe {dockerfile}")

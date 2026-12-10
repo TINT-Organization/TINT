@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -175,19 +176,28 @@ LOCAL_PROJECT = "tintlab6"
 LOCAL_SERVICES = "gateway web identity-api postgres redis minio minio-init firebase-auth-emulator"
 # Desde ADR 0031 nginx (reverse-proxy) es la única entrada que publica el puerto HTTPS del banco.
 EDGE_SERVICE = "reverse-proxy"
+# Desde ADR 0036 el gateway enruta a las instancias del registro: sin él funciona (vuelve al DNS de
+# Docker), pero no se mediría la topología del commit.
+DISCOVERY_SERVICES = ("consul", "consul-init", "registrar")
 
 
 def local_services(compose_text: str) -> str:
-    """Servicios del stack reducido: LOCAL_SERVICES más la entrada de borde si el commit medido la tiene."""
-    extra = [EDGE_SERVICE] if EDGE_SERVICE in compose_services(compose_text) else []
+    """Servicios del stack reducido: LOCAL_SERVICES más la entrada de borde y el registro de servicios
+    si el commit medido los tiene."""
+    present = compose_services(compose_text)
+    extra = [name for name in (EDGE_SERVICE, *DISCOVERY_SERVICES) if name in present]
     return " ".join([*LOCAL_SERVICES.split(), *extra])
 LOCAL_OVERRIDE = ".bench/compose.bench.yml"
 
 
 def bench_secrets() -> dict[str, str]:
     """Secretos aleatorios del banco local. Desde ADR 0030 la plantilla trae los tres vacíos y env-check
-    rechaza vacíos, de menos de 32 bytes o con un marcador de ejemplo: sin ellos el stack no arranca."""
-    return {key: secrets.token_hex(32) for key in ("JWT_SECRET", "TURN_SECRET", "INTERNAL_API_SECRET")}
+    rechaza vacíos, de menos de 32 bytes o con un marcador de ejemplo: sin ellos el stack no arranca.
+    Desde ADR 0036 también los tokens de Consul (UUID distintos); a un commit anterior le sobran."""
+    hex_secrets = {key: secrets.token_hex(32) for key in ("JWT_SECRET", "TURN_SECRET", "INTERNAL_API_SECRET")}
+    consul_tokens = {key: str(uuid.uuid4())
+                     for key in ("CONSUL_MANAGEMENT_TOKEN", "CONSUL_REGISTRAR_TOKEN", "CONSUL_GATEWAY_TOKEN")}
+    return {**hex_secrets, **consul_tokens}
 
 
 def local_env(example: str, overrides: dict[str, str]) -> str:

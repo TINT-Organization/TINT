@@ -35,6 +35,8 @@ LONG_RUNNING = {
     "stream-core",
     "coturn",
     "firebase-auth-emulator",
+    "consul",
+    "registrar",
 }
 
 # Servicios de aplicación que deben escribir logs JSON con nivel configurable.
@@ -60,6 +62,7 @@ DOCKERFILES = {
     "media-worker": ROOT / "services" / "media-worker" / "Dockerfile",
     "voice-core": ROOT / "services" / "voice-core" / "Dockerfile",
     "stream-core": ROOT / "services" / "stream-core" / "Dockerfile",
+    "registrar": ROOT / "discovery" / "registrar" / "Dockerfile",
 }
 
 

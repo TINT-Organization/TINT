@@ -1,0 +1,235 @@
+"""Prueba de extremo a extremo del descubrimiento de servicios (bench/discovery.py, ADR 0036, R2).
+
+La prueba real necesita Docker (`make e2e-discovery`). Aquí se prueban sus cálculos (reparto,
+tiempos sacados del log de acceso de Caddy y de los estados de Consul), el entorno aislado que genera
+(pasa env-check y no choca con `make up`) y su override de Compose.
+"""
+
+import contextlib
+import io
+import os
+import re
+import subprocess
+import sys
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).parents[2]
+sys.path.insert(0, str(ROOT / "bench"))
+sys.path.insert(0, str(Path(__file__).parent))
+
+import discovery  # noqa: E402
+from test_secret_quality import env_check_script  # noqa: E402
+
+UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def sample(sent, status=200, latency=0.01, correlation="c"):
+    return discovery.Sample(sent, status, latency, correlation)
+
+
+def snapshot(t, registered=(), passing=()):
+    return discovery.Snapshot(t, frozenset(registered), frozenset(passing))
+
+
+def health_entry(address, port, statuses, node_address="10.0.0.1"):
+    return {
+        "Node": {"Address": node_address},
+        "Service": {"Address": address, "Port": port},
+        "Checks": [{"Status": status} for status in statuses],
+    }
+
+
+def compose_loader():
+    # Compose admite etiquetas como `!reset` y `!override`; el cargador conserva el valor.
+    loader = type("Loader", (yaml.SafeLoader,), {})
+    def construct(ld, suffix, node):
+        if isinstance(node, yaml.SequenceNode):
+            return ld.construct_sequence(node, deep=True)
+        if isinstance(node, yaml.MappingNode):
+            return ld.construct_mapping(node, deep=True)
+        return ld.construct_scalar(node)
+
+    loader.add_multi_constructor("!", construct)
+    return loader
+
+
+class TrafficStatsTests(unittest.TestCase):
+    def test_percentile_uses_the_nearest_rank(self):
+        self.assertIsNone(discovery.percentile([], 50))
+        self.assertEqual(discovery.percentile([5, 1, 3, 2, 4], 50), 3)
+        self.assertEqual(discovery.percentile([1, 2, 3, 4], 99), 4)
+        self.assertEqual(discovery.percentile([7], 1), 7)
+
+    def test_window_counts_only_requests_sent_inside_it(self):
+        samples = [sample(1.0), sample(2.0, 503), sample(3.0, 0, latency=2.5), sample(4.0)]
+
+        stats = discovery.window(samples, 2.0, 3.0)
+
+        self.assertEqual(stats["peticiones"], 2)
+        self.assertEqual(stats["fallidas"], 2, "un 503 y una petición sin respuesta (estado 0)")
+        self.assertEqual(stats["estados"], {"0": 1, "503": 1})
+        self.assertEqual(stats["lentas_1s"], 1)
+        self.assertEqual(stats["max_ms"], 2500.0)
+
+    def test_window_without_requests_has_no_latencies(self):
+        stats = discovery.window([], None, None)
+        self.assertEqual((stats["peticiones"], stats["fallidas"], stats["p99_ms"]), (0, 0, None))
+
+
+class AccessLogTests(unittest.TestCase):
+    LOG = "\n".join([
+        '{"level":"info","ts":12.5,"logger":"http.log.access","status":200,"correlation_id":"disc-alta-1","upstream":"172.20.0.7:8081"}',
+        "not json at all",
+        '{"level":"error","ts":11.0,"msg":"failed getting dynamic upstreams; falling back to static upstreams"}',
+        '{"level":"info","ts":10.0,"status":200,"correlation_id":"disc-alta-0","upstream":"172.20.0.5:8081"}',
+        '{"level":"info","ts":13.0,"status":200,"correlation_id":"otra-prueba","upstream":"172.20.0.9:8081"}',
+        '{"level":"info","ts":14.0,"status":200,"correlation_id":"disc-alta-2","upstream":"172.20.0.7:8081"}',
+        '{"broken json',
+    ])
+
+    def test_keeps_only_this_run_requests_in_time_order(self):
+        entries = discovery.parse_access_log(self.LOG, "disc-alta")
+
+        self.assertEqual([e["correlation_id"] for e in entries], ["disc-alta-0", "disc-alta-1", "disc-alta-2"])
+
+    def test_first_and_last_request_served_by_an_upstream(self):
+        entries = discovery.parse_access_log(self.LOG, "disc-alta")
+
+        self.assertEqual(discovery.first_upstream_time(entries, "172.20.0.7:8081"), 12.5)
+        self.assertEqual(discovery.first_upstream_time(entries, "172.20.0.7:8081", after=13.0), 14.0)
+        self.assertEqual(discovery.last_upstream_time(entries, "172.20.0.5:8081"), 10.0)
+        self.assertIsNone(discovery.first_upstream_time(entries, "172.20.0.9:8081"))
+
+    def test_share_by_upstream(self):
+        entries = discovery.parse_access_log(self.LOG, "disc-alta")
+
+        self.assertEqual(discovery.share_by_upstream(entries), {"172.20.0.5:8081": 0.333, "172.20.0.7:8081": 0.667})
+        self.assertEqual(discovery.share_by_upstream([]), {})
+
+
+class ConsulStateTests(unittest.TestCase):
+    def test_instances_splits_registered_from_passing(self):
+        health = [
+            health_entry("172.20.0.5", 8081, ["passing", "passing"]),
+            health_entry("172.20.0.6", 8081, ["passing", "critical"]),
+            health_entry("", 8081, ["passing"], node_address="10.0.0.9"),
+        ]
+
+        registered, passing = discovery.instances(health)
+
+        self.assertEqual(registered, {"172.20.0.5:8081", "172.20.0.6:8081", "10.0.0.9:8081"})
+        self.assertEqual(passing, {"172.20.0.5:8081", "10.0.0.9:8081"}, "sin dirección de servicio, la del nodo")
+        self.assertEqual(discovery.instances(None), (frozenset(), frozenset()))
+
+    def test_first_change_finds_the_first_state_after_the_stimulus(self):
+        timeline = [snapshot(1.0, ["a"], ["a"]), snapshot(5.0, ["a", "b"], ["a"]), snapshot(7.0, ["a", "b"], ["a", "b"])]
+
+        self.assertEqual(discovery.first_change(timeline, 2.0, lambda s: "b" in s.registered), 5.0)
+        self.assertEqual(discovery.first_change(timeline, 2.0, lambda s: "b" in s.passing), 7.0)
+        self.assertEqual(discovery.first_change(timeline, 2.0, lambda s: "a" in s.passing), 2.0, "ya se cumplía")
+        self.assertIsNone(discovery.first_change(timeline, 2.0, lambda s: "c" in s.registered))
+        self.assertIsNone(discovery.first_change([], 2.0, lambda s: True))
+
+    def test_parse_docker_time_keeps_sub_second_precision(self):
+        expected = datetime(2026, 12, 9, 15, 4, 5, tzinfo=timezone.utc).timestamp() + 0.123456789
+        self.assertAlmostEqual(discovery.parse_docker_time("2026-12-09T15:04:05.123456789Z"), expected, places=5)
+        self.assertEqual(discovery.parse_docker_time("2026-12-09T10:04:05-05:00"), discovery.parse_docker_time("2026-12-09T15:04:05Z"))
+        with self.assertRaises(ValueError):
+            discovery.parse_docker_time("ayer")
+
+
+class IsolatedStackTests(unittest.TestCase):
+    def setUp(self):
+        self.values = discovery.stack_values()
+        self.text = discovery.make_env((ROOT / ".env.example").read_text(encoding="utf-8"), self.values)
+        self.env = dict(line.split("=", 1) for line in self.text.splitlines() if line and not line.startswith("#"))
+
+    def test_make_env_replaces_keys_in_place_and_appends_missing_ones(self):
+        text = discovery.make_env("# comentario\nA=1\nB=2\nD=4\nB=3\n", {"B": "x", "C": "y"})
+        self.assertEqual(text, "# comentario\nA=1\nB=x\nD=4\nC=y\n")
+
+    def test_generated_env_passes_env_check(self):
+        env = {**self.env, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        result = subprocess.run(["sh", "-ec", env_check_script()], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_secrets_are_fresh_and_consul_tokens_are_distinct_uuids(self):
+        tokens = [self.values[key] for key in ("CONSUL_MANAGEMENT_TOKEN", "CONSUL_REGISTRAR_TOKEN", "CONSUL_GATEWAY_TOKEN")]
+        self.assertTrue(all(UUID.match(token) for token in tokens), tokens)
+        self.assertEqual(len(set(tokens)), 3)
+        self.assertNotEqual(discovery.stack_values()["JWT_SECRET"], self.values["JWT_SECRET"])
+        self.assertEqual(self.env["CONSUL_GATEWAY_TOKEN"], self.values["CONSUL_GATEWAY_TOKEN"])
+
+    def test_ports_do_not_collide_with_make_up(self):
+        self.assertEqual(self.env["GATEWAY_HTTPS_PORT"], str(discovery.HTTPS_PORT))
+        self.assertEqual(self.env["GATEWAY_HTTP_PORT"], str(discovery.HTTP_PORT))
+        self.assertNotIn(discovery.HTTPS_PORT, (80, 443, 8500))
+        self.assertEqual(self.text.count("\nGATEWAY_HTTPS_PORT="), 1, "la clave no queda repetida")
+
+
+class IsolatedOverrideTests(unittest.TestCase):
+    def setUp(self):
+        self.compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+        text = discovery.override_yaml(Path("/tmp/x/discovery.env"), Path("/tmp/x/Caddyfile"))
+        self.override = yaml.load(text, Loader=compose_loader())["services"]
+
+    def started(self) -> set:
+        """Servicios que arranca `up` con UP_SERVICES: ellos y sus dependencias."""
+        pending, seen = list(discovery.UP_SERVICES), set()
+        while pending:
+            name = pending.pop()
+            if name not in seen:
+                seen.add(name)
+                pending.extend(self.compose[name].get("depends_on") or {})
+        return seen
+
+    def test_every_started_service_with_a_fixed_name_gets_it_reset(self):
+        for name in self.started():
+            if "container_name" in self.compose[name]:
+                with self.subTest(service=name):
+                    self.assertIn(name, discovery.NAMED)
+                    self.assertIn("container_name", self.override[name])
+
+    def test_no_started_service_publishes_a_port_of_make_up(self):
+        remapped = {"reverse-proxy", "consul"}  # puertos del entorno aislado (18443/18080, 18500)
+        for name in self.started() - remapped:
+            if self.compose[name].get("ports"):
+                with self.subTest(service=name):
+                    self.assertEqual(self.override[name]["ports"], [])
+        self.assertEqual(self.override["consul"]["ports"], [f"127.0.0.1:{discovery.CONSUL_PORT}:8500"])
+
+    def test_the_run_exercises_the_registry_and_the_real_entry(self):
+        started = self.started()
+        for name in ("consul", "consul-init", "registrar", "gateway", "reverse-proxy", "identity-api"):
+            self.assertIn(name, started)
+
+    def test_env_check_reads_the_generated_env_and_caddy_a_copy_of_its_config(self):
+        self.assertEqual(self.override["env-check"]["env_file"], [{"path": "/tmp/x/discovery.env", "required": True}])
+        volumes = self.override["gateway"]["volumes"]
+        self.assertIn("/tmp/x/Caddyfile:/etc/caddy/Caddyfile:ro,z", volumes)
+        base = [v for v in self.compose["gateway"]["volumes"] if not v.endswith("/etc/caddy/Caddyfile:ro")]
+        self.assertEqual(sorted(volumes[1:]), sorted(base), "conserva los demás volúmenes del gateway")
+
+
+class ScriptContractTests(unittest.TestCase):
+    def test_makefile_target_and_documented_thresholds(self):
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        self.assertIn("e2e-discovery:\n\tpython3 bench/discovery.py", makefile)
+        self.assertRegex(makefile, r"\.PHONY:.*\be2e-discovery\b")
+        self.assertEqual(discovery.THRESHOLDS["fallidas"], 0)
+        self.assertLessEqual(discovery.THRESHOLDS["sana_a_trafico_s"], 2.0)
+        self.assertGreater(discovery.CONSUL_OUTAGE_S, 30.0, "la caída de Consul supera max_stale")
+
+    def test_unknown_phases_are_rejected_before_touching_docker(self):
+        with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            discovery.main(["--phases", "alta,inventada"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("inventada", stderr.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
