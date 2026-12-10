@@ -1,0 +1,40 @@
+# MediaMTX como ingesta WHIP de clientes externos (ADR 0039). Solo WebRTC hacia fuera; RTSP solo en
+# loopback para el adaptador. Nada se sirve a espectadores: ellos entran por stream-core (WHEP).
+logLevel: info
+logDestinations: [stdout]
+
+authMethod: http
+authHTTPAddress: http://127.0.0.1:9000/auth
+authHTTPExclude: []
+
+api: no
+metrics: no
+pprof: no
+playback: no
+rtmp: no
+hls: no
+srt: no
+
+rtsp: yes
+rtspTransports: [tcp]
+rtspEncryption: "no"
+rtspAddress: 127.0.0.1:8554
+
+webrtc: yes
+webrtcAddress: :8889
+webrtcEncryption: no
+webrtcAllowOrigins: ['*']
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: ''
+# Solo la IP pública (MTX_WEBRTCADDITIONALHOSTS = STREAM_PUBLIC_IP): no anuncia IPs internas.
+webrtcIPsFromInterfaces: no
+webrtcAdditionalHosts: []
+webrtcICEServers2: []
+
+paths:
+  # Una ruta por sala: /<room_id>/whip.
+  "~^[A-Za-z0-9_-]{1,64}$":
+    source: publisher
+    runOnReady: /usr/local/bin/publish.sh
+    runOnReadyRestart: yes
+    runOnNotReady: /usr/local/bin/unpublish.sh
