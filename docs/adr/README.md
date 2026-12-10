@@ -41,6 +41,7 @@ Cada ADR de esta carpeta se escribió a partir de evidencia del repositorio (có
 | [0031](0031-nginx-en-el-borde-y-caddy-como-router.md) | nginx en el borde y Caddy como router interno | Aceptada | 2026-11-23 | Infraestructura, CI |
 | [0032](0032-resiliencia-replicas-y-salud.md) | Resiliencia: réplicas de identity-api, salud y conmutación por error | Aceptada | 2026-11-23 | Infraestructura |
 | [0038](0038-cortacircuitos-y-cierre-ordenado-de-identity-api.md) | Cortacircuitos en las dependencias de identity-api y cierre ordenado (Escenario R4) | Propuesta | 2026-12-09 | identity-api, infra |
+| [0039](0039-interoperabilidad-whip-externo-con-adaptador.md) | Interoperabilidad: publicar desde OBS con un adaptador WHIP y una capa sin simulcast | Propuesta | 2026-12-09 | stream-core, infraestructura |
 
 ```mermaid
 flowchart LR
@@ -80,6 +81,7 @@ flowchart LR
     A31 --> A32["0032 réplicas, salud y failover"]
     A32 --> A38["0038 cortacircuitos y cierre ordenado (R4)"]
     A30 --> A38
+    A18 --> A39["0039 WHIP externo con adaptador (interoperabilidad)"]
 ```
 
 ## Números reservados
@@ -88,8 +90,9 @@ Los números **0033–0039** quedan reservados para las decisiones del Prototipo
 
 | Número | Tema | Rama |
 | :--- | :--- | :--- |
-| 0033–0039 | Reservados para el Prototipo 4 | — |
+| 0033–0037 | Reservados para el Prototipo 4 | — |
 | 0038 | Cortacircuitos y cierre ordenado de identity-api (R4) | `feat/identity-api-circuit-breaker` |
+| 0039 | Interoperabilidad: WHIP externo (OBS) con adaptador | `feat/interop-whip-obs` |
 
 ## Formato
 
