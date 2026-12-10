@@ -629,14 +629,17 @@ Todo lo demás pasa a `gateway` (Caddy, HTTP `:8080` interno), que mantiene el c
 Las instancias de cada servicio salen del registro (Consul, [ADR 0036](adr/0036-service-discovery-con-consul.md)): el
 gateway solo enruta a las que pasan su chequeo de salud. La variable de cada fila es el **respaldo**:
 el nombre en el DNS de Docker que Caddy usa si Consul no responde por más de 30 s o el servicio no
-tiene instancias sanas.
+tiene instancias sanas. La excepción es whip-ingest ([ADR 0039](adr/0039-interoperabilidad-whip-externo-con-adaptador.md)):
+va siempre a su upstream fijo, porque es una sola instancia con sesiones WHIP y su `/healthz` está en
+el puerto 9000 de su hook, no en el 8889 que enruta el gateway.
 
 | Ruta pública | Servicio | Respaldo configurable |
 | :--- | :--- | :--- |
 | `/api/*` (excepto analytics y voz) | identity-api | `IDENTITY_API_HOST` + `IDENTITY_API_PORT` (réplicas balanceadas, ADR 0032) |
 | `/api/v1/rooms/{id}/kpis`, `/reactions/heatmap`, `/timeline` | analytics | `ANALYTICS_UPSTREAM` |
 | `/api/v1/voice/*` | voice-core | `VOICE_CORE_UPSTREAM` |
-| `/api/v1/stream/*` | stream-core | `STREAM_CORE_UPSTREAM` |
+| `/api/v1/stream/*` (excepto `ingest/`) | stream-core | `STREAM_CORE_UPSTREAM` |
+| `/api/v1/stream/ingest/{sala}/whip` | whip-ingest | `WHIP_INGEST_UPSTREAM` (fijo, sin registro) |
 | `/api/v1/social/*` | social-core | `SOCIAL_CORE_UPSTREAM` |
 | `/ws/sync` | sync-core | `SYNC_CORE_UPSTREAM` |
 | `/ws/social` | social-core | `SOCIAL_CORE_UPSTREAM` |

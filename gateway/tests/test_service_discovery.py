@@ -23,6 +23,12 @@ REGISTRY = ("consul", "consul-init", "registrar")
 TOKENS = ("CONSUL_MANAGEMENT_TOKEN", "CONSUL_REGISTRAR_TOKEN", "CONSUL_GATEWAY_TOKEN")
 
 
+# Rutas del gateway que no pasan por el registro (ADR 0036), con su servicio. whip-ingest (ADR 0039)
+# es una sola instancia con sesiones WHIP, y su /healthz está en el puerto 9000 de su hook, no en el
+# 8889 que enruta el gateway: Consul chequearía un puerto que no lleva el tráfico.
+STATIC_ROUTES = {"whip_ingest": "whip-ingest"}
+
+
 def read(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
 
@@ -91,12 +97,18 @@ class DiscoveredServicesTests(unittest.TestCase):
         self.assertEqual(default_port(discovered()["identity-api"][0]), "8081")
 
     def test_every_proxy_to_a_discovered_service_uses_the_registry(self):
-        # Ningún reverse_proxy a un servicio descubierto queda solo con el DNS fijo de Docker.
+        # Ningún reverse_proxy a un servicio descubierto queda solo con el DNS fijo de Docker. Las
+        # excepciones (STATIC_ROUTES) tienen su razón, una ruta que exista y un servicio no descubierto.
         routes = list(re.finditer(r"reverse_proxy @(\w+)[^\n]*\{\n([^}]*)\}", CADDYFILE))
         self.assertGreaterEqual(len(routes), 9)
+        self.assertLessEqual(set(STATIC_ROUTES), {m.group(1) for m in routes}, "una excepción sin ruta sobra")
         for match in routes:
             with self.subTest(route=match.group(1)):
-                self.assertRegex(match.group(2), r"import (discovered|identity_upstream)")
+                if match.group(1) in STATIC_ROUTES:
+                    self.assertNotIn(STATIC_ROUTES[match.group(1)], discovered())
+                    self.assertNotRegex(match.group(2), r"import discovered")
+                else:
+                    self.assertRegex(match.group(2), r"import (discovered|identity_upstream)")
         self.assertNotRegex(CADDYFILE, r"\bdynamic (a|srv)\b", "el DNS de Docker ya no es la fuente de instancias")
 
 
