@@ -9,6 +9,7 @@ bench/discovery.py (`make e2e-discovery`).
 """
 
 import re
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -225,6 +226,19 @@ class DeliveryContractTests(unittest.TestCase):
         smoke = re.search(r'--services "([^"]+)"', workflow).group(1).split(",")
         for name in REGISTRY:
             self.assertIn(name, smoke)
+
+    def test_secret_scan_lets_the_health_specs_through_and_nothing_broader(self):
+        # Gitleaks (generic-api-key) lee "identity-api:8081/api/v1/healthz" como `api: <secreto>`
+        # y rompe el CI. El allowlist acepta "puerto/ruta…healthz" y nada más amplio.
+        patterns = tomllib.loads(read(".gitleaks.toml"))["allowlist"]["regexes"]
+
+        def allowed(value: str) -> bool:
+            return any(re.search(pattern, value) for pattern in patterns)
+
+        for name, (port, path) in discovered().items():
+            self.assertTrue(allowed(default_port(port) + path), name)
+        for value in ("8081/api/v1/healthz/extra", "api/v1/healthz"):
+            self.assertFalse(allowed(value), value)
 
     def test_adr_and_docs(self):
         adr = read("docs/adr/0036-service-discovery-con-consul.md")
