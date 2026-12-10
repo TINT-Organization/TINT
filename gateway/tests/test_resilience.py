@@ -58,6 +58,32 @@ class MigrationsRunOnceTests(unittest.TestCase):
         self.assertNotIn("migrate", " ".join(identity["command"]))
 
 
+class GracefulShutdownTests(unittest.TestCase):
+    """ADR 0038: SIGTERM debe llegar a Node (no a npm ni a un `sh -c`) y el proceso debe tener
+    tiempo de drenar antes de que Docker mande SIGKILL."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.identity = load(COMPOSE)["services"]["identity-api"]
+
+    @staticmethod
+    def default(value):
+        """`${VAR:-8000}` -> 8000."""
+        match = re.fullmatch(r"\$\{[A-Z_]+:-(\d+)\}", str(value))
+        return int(match.group(1)) if match else int(value)
+
+    def test_node_runs_directly_under_an_init_process(self):
+        self.assertEqual(self.identity["command"], ["node", "dist/server.js"])
+        self.assertIs(self.identity["init"], True)
+
+    def test_grace_period_covers_drain_and_shutdown_timeout(self):
+        grace = re.fullmatch(r"(\d+)s", self.identity["stop_grace_period"])
+        self.assertIsNotNone(grace)
+        env = self.identity["environment"]
+        budget_ms = self.default(env["SHUTDOWN_DRAIN_DELAY_MS"]) + self.default(env["SHUTDOWN_TIMEOUT_MS"])
+        self.assertLess(budget_ms, int(grace.group(1)) * 1000)
+
+
 class CaddyLoadBalancingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -1,5 +1,7 @@
 import { S3Client, HeadObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { env } from '../../config/env.js';
+import { getBreaker } from '../../resilience/breakers.js';
+import type { CircuitBreaker } from '../../resilience/circuitBreaker.js';
 
 /** Consultas al bucket desde el servidor (endpoint interno, no el público). */
 export interface MediaStore {
@@ -45,17 +47,28 @@ export function createS3Store(config: S3StoreConfig): MediaStore {
   };
 }
 
+/**
+ * Pasa cada consulta por el cortacircuitos `minio` (ADR 0038). Un objeto inexistente no es un fallo:
+ * `stat` lo resuelve como null dentro de la llamada.
+ */
+export function guardMediaStore(inner: MediaStore, breaker: CircuitBreaker = getBreaker('minio')): MediaStore {
+  return {
+    stat: (key) => breaker.exec(() => inner.stat(key)),
+    remove: (key) => breaker.exec(() => inner.remove(key)),
+  };
+}
+
 let store: MediaStore | null = null;
 
 export function getMediaStore(): MediaStore {
   if (!store) {
-    store = createS3Store({
+    store = guardMediaStore(createS3Store({
       endpoint: env.MINIO_ENDPOINT,
       accessKey: env.MINIO_ACCESS_KEY,
       secretKey: env.MINIO_SECRET_KEY,
       bucket: env.MINIO_BUCKET,
       region: env.MINIO_REGION,
-    });
+    }));
   }
   return store;
 }

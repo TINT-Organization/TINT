@@ -60,6 +60,9 @@ import { markTokenRevoked, publishRevoked } from '../modules/tokens/revocation.j
 import { v4 as uuidv4 } from 'uuid';
 import { defaultEventStartDeps } from '../modules/eventStart/eventStart.clients.js';
 import { EventStartError, startEvent } from '../modules/eventStart/eventStart.service.js';
+import { serviceUnavailable } from '../resilience/http.js';
+import { breakerSnapshots } from '../resilience/breakers.js';
+import { isDraining } from '../lifecycle/shutdown.js';
 import { requireInternalToken } from '../middlewares/internalToken.js';
 import { closeLiveRoom, type CloseResult } from '../modules/rooms/rooms.close.js';
 
@@ -74,9 +77,25 @@ function paramId(raw: string | string[]) {
   return Array.isArray(raw) ? raw[0] : raw;
 }
 
-router.get('/healthz', (req, res) => {
-  res.json({ status: 'ok', service: 'identity-api' });
-});
+/**
+ * Salud de la réplica (ADR 0021). 503 `draining` mientras se cierra (ADR 0038), para que un registro
+ * con chequeo de salud la saque de rotación. Los circuitos abiertos se informan pero no la vuelven
+ * no sana: con Redis caído todas las réplicas lo están por igual y reiniciarlas no lo arregla.
+ */
+export function healthz(_req: Request, res: Response) {
+  if (isDraining()) {
+    return res.status(503).json({ status: 'draining', service: 'identity-api' });
+  }
+  const open = breakerSnapshots().filter((b) => b.state !== 'closed');
+  if (open.length === 0) return res.json({ status: 'ok', service: 'identity-api' });
+  return res.json({
+    status: 'degraded',
+    service: 'identity-api',
+    circuits: open.map(({ name, state, retryAfterMs }) => ({ name, state, retry_after_ms: retryAfterMs })),
+  });
+}
+
+router.get('/healthz', healthz);
 
 router.get('/internal/auth/check', centralTokenCheck);
 
@@ -106,7 +125,7 @@ router.post('/events/start', requireAuthHost, validate(startEventSchema), async 
         service: error.service,
         error: (error.cause as Error)?.message ?? String(error.cause),
       });
-      return res.status(503).json({ error: 'No se pudo iniciar el evento' });
+      return serviceUnavailable(res, error.cause, { error: 'No se pudo iniciar el evento' });
     }
     throw error;
   }
