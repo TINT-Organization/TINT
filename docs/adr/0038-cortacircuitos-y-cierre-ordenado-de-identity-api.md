@@ -1,0 +1,115 @@
+# ADR 0038 — Cortacircuitos en las dependencias de identity-api y cierre ordenado (Escenario R4)
+
+| Campo | Valor |
+| :--- | :--- |
+| **Estado** | Propuesta |
+| **Fecha** | 2026-12-09 (rama `feat/identity-api-circuit-breaker`) |
+| **Dominios afectados** | `services/identity-api`, `docker-compose.yml`, `gateway/tests/test_resilience.py`, `bench/circuit_probe.mjs` |
+
+## Contexto
+Este es el escenario 4 de confiabilidad del Prototipo 4, con un patrón que elige el equipo. Todo `/api/*` y `/ws/*` protegido pasa por `forward_auth` hacia identity-api (ADR 0028, ADR 0032), y en cada petición con un token HS256 identity-api consulta en Redis si el token fue revocado (`EXISTS token:revoked:{jti}`, ADR 0007). Por eso identity-api depende de Redis en el camino crítico de todo el sistema. Antes de este cambio:
+
+- **Redis colgado** (`docker pause`, red que no responde): el cliente ioredis no tenía `commandTimeout`, así que cada petición esperaba hasta que Redis volviera. A través del gateway eso se convierte en 502/504 a los 5 s (`response_header_timeout`), y la salud pasiva de Caddy saca de rotación réplicas que en realidad están sanas.
+- **Redis caído** (`docker stop`): el error caía en el `catch` de la verificación del token y `forward_auth` respondía **401**. El cliente creía que su sesión era inválida, aunque el token era correcto. `guestAuth` ya respondía 503 en el mismo caso, así que el comportamiento era incoherente.
+- Las llamadas a sync-core, social-core, analytics y stream-core en `POST /events/start` y a MinIO en la confirmación de subidas esperaban su timeout completo en cada intento, aunque el destino llevara rato caído.
+- El ADR 0032 dejó pendiente el **cierre ordenado**: con SIGTERM, Node moría al instante y las peticiones en curso dependían del reintento de Caddy. Además, la réplica arrancaba con `npm start`, que no garantiza que la señal llegue a Node.
+
+## Decisión
+
+### 1. Un cortacircuitos por dependencia (`src/resilience/`)
+`CircuitBreaker` es un módulo propio de unas 200 líneas, sin dependencias nuevas, con tres estados:
+
+- **Cerrado**: las llamadas pasan, cada una con un tiempo máximo propio. Con `CIRCUIT_FAILURE_THRESHOLD` fallos seguidos (5 por defecto) el circuito se abre.
+- **Abierto**: durante `CIRCUIT_OPEN_MS` (5 s) se rechaza al instante con `CircuitOpenError` y la llamada ni siquiera sale.
+- **Semiabierto**: pasado ese tiempo sale **una** llamada de prueba. Si funciona, el circuito se cierra; si falla, se abre otros 5 s.
+
+Cada cambio de estado deja un log estructurado (`circuit: abierto`, `semiabierto`, `cerrado`, ADR 0021). `breakers.ts` crea un cortacircuitos por dependencia:
+
+| Dependencia | Dónde | Tiempo máximo por llamada | No cuenta como fallo |
+| :--- | :--- | :--- | :--- |
+| `redis` | `getRedisClient()` envuelve `exists`, `set`, `publish` y `xadd`: revocación, colas, analítica y bitácora | `REDIS_CALL_TIMEOUT_MS` = 1000 ms, que además es el `commandTimeout` de ioredis | `ReplyError` (un Redis vivo que responde con error) |
+| `minio` | `getMediaStore()` (`HEAD` y `DELETE` del objeto) | `MINIO_CALL_TIMEOUT_MS` = 3000 ms | Objeto inexistente (`stat` → null) |
+| `sync`, `social`, `analytics`, `stream` | `eventStart.clients.ts` | `SERVICE_CALL_TIMEOUT_MS` = 5000 ms | Respuestas 4xx (`DependencyClientError`) |
+
+Se usa un circuito por dependencia y no uno por llamada: si Redis cae, la revocación, las colas y la bitácora dejan de esperarlo a la vez. El JWKS de Firebase queda fuera, porque ya tiene caché, timeout corto y reintentos (PR #195). PostgreSQL también queda fuera, porque su conmutación por error es del escenario R1.
+
+### 2. Una dependencia caída se responde con 503, nunca con 401
+- `forward_auth` (`centralAuth.ts`): si no se puede consultar la revocación, responde **503 con `Retry-After`**. La regla es *fail-closed*: nunca se deja pasar un token sin comprobarlo, así que el escenario 4 de seguridad (mínimo privilegio y revocación) sigue cumpliéndose. Este caso no se audita, porque la bitácora usa el mismo Redis.
+- `errorHandler`: cualquier `DependencyUnavailableError` (circuito abierto o timeout) que llegue hasta él es 503 con `Retry-After` en lugar de 500. `guestAuth` y `POST /events/start` también añaden `Retry-After`.
+- Con el circuito abierto, el rechazo de cada petición se registra en `debug`, porque la apertura ya quedó en `warn`. Así un Redis caído no inunda el log.
+
+### 3. Cierre ordenado ante SIGTERM (`src/lifecycle/shutdown.ts`)
+1. `/healthz` y `/api/v1/healthz` pasan a **503 `draining`**, y cada respuesta lleva `Connection: close` para que el proxy no reutilice la conexión.
+2. Tras `SHUTDOWN_DRAIN_DELAY_MS` el servidor deja de aceptar conexiones. Por defecto es 0: con el DNS de Docker, Caddy recibe un error de conexión y reintenta en otra réplica, que es un reintento seguro. Si un registro con chequeo de salud (R2) saca réplicas de rotación, este valor se sube al intervalo de su chequeo.
+3. Las peticiones en curso terminan, las conexiones ociosas se cierran y luego se cierran PostgreSQL (`pool.end()`) y Redis (`QUIT`).
+4. Si algo se cuelga, a los `SHUTDOWN_TIMEOUT_MS` (8 s) se cortan las conexiones y el proceso sale con código 1, antes del SIGKILL de Docker.
+
+En Compose, identity-api arranca con `command: ["node", "dist/server.js"]`, `init: true` (tini como PID 1 entrega la señal) y `stop_grace_period: 15s`, mayor que el retraso más el timeout. `gateway/tests/test_resilience.py` lo comprueba.
+
+`/healthz` informa los circuitos abiertos (`status: degraded`) pero sigue en 200. Con Redis caído todas las réplicas están igual, y si Docker o Caddy las marcaran como no sanas no se arreglaría nada.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Cerrado
+    Cerrado --> Abierto: 5 fallos seguidos (error de red o timeout)
+    Abierto --> Abierto: llamada → CircuitOpenError → 503 + Retry-After
+    Abierto --> Semiabierto: pasan 5 s
+    Semiabierto --> Cerrado: la llamada de prueba funciona
+    Semiabierto --> Abierto: la llamada de prueba falla
+```
+
+## Escenario R4
+
+| Parte | Contenido |
+| :--- | :--- |
+| Fuente | Falla de infraestructura: el almacén Redis (o MinIO, o un servicio de dominio) |
+| Estímulo | Redis deja de responder (`docker pause`) o se cae (`docker stop`) con tráfico activo |
+| Artefacto | identity-api: `forward_auth`, revocación, colas y bitácora |
+| Entorno | Operación normal, una petición protegida cada 50 ms |
+| Respuesta | Tras 5 fallos se abre el circuito: se responde 503 con `Retry-After` sin tocar Redis, sin dejar pasar tokens sin verificar y sin responder 401; cada 5 s sale una llamada de prueba y el circuito se cierra solo cuando Redis vuelve |
+| Medida de respuesta | p50 de las respuestas durante la falla en milisegundos (no segundos), 0 respuestas 401 por la falla y menos de 1 s hasta el primer 204 tras la recuperación |
+
+## Verificación (2026-12-09, preliminar)
+Medición local: una réplica de identity-api (`tsx`, sin gateway) contra `redis:7-alpine` en Docker, con `node bench/circuit_probe.mjs`, una petición a `/api/v1/internal/auth/check` cada 50 ms, falla a los 5 s y recuperación a los 12 s. El "antes" es `develop` en `6a8ae6d`. La medición sobre el stack completo (gateway y 2 réplicas) se repite el 10–11 de diciembre con el método común del P4.
+
+| Caso | Métrica | Antes (develop) | Después (esta rama) |
+| :--- | :--- | :--- | :--- |
+| Redis colgado (`pause`, 7 s) | Latencia durante la falla p50 / p95 / máx | 3543 / 6670 / 6972 ms | **2 / 1003 / 1004 ms** |
+| | Respuestas durante la falla | 137 × 204 tardíos (a través del gateway, > 5 s = 502/504) | 136 × 503 inmediatos + 1 prueba |
+| | Primer 204 tras reanudar | 0,07 s | **0,06 s** |
+| Redis caído (`stop`, 7 s) | Latencia durante la falla p50 / p95 | 972 / 2060 ms | **2 / 754 ms** |
+| | **401 a tokens válidos** | **91 de 121** | **0** (120 × 503) |
+| | Primer 204 tras reiniciar | 0,49 s | 0,81 s |
+
+El p95 de unos 1000 ms de la rama corresponde a las peticiones que salieron antes de que el circuito se abriera, cortadas por el timeout de 1 s. En el caso `stop`, la recuperación tarda un poco más que en develop porque espera a la siguiente llamada de prueba (hasta 5 s en el peor caso). Ese es el precio de no martillar a un Redis que está arrancando.
+
+Pruebas automatizadas: `tests/circuitBreaker.test.ts` (estados, prueba única en semiabierto, timeout, errores de negocio), `tests/revocation.test.ts` (Redis caído abre el circuito; `ReplyError` no lo abre), `tests/centralAuth.test.ts` (503, no 401, sin auditar), `tests/eventStart.live.test.ts` (5xx abre el circuito, 4xx no, las salas `watch` siguen funcionando con `stream` abierto), `tests/resilience.http.test.ts` y `tests/shutdown.test.ts` (petición en curso que termina, `ECONNREFUSED` a las nuevas, timeout que sale con 1, `/healthz` en `draining`).
+
+## Alternativas consideradas
+| Alternativa | Por qué no |
+| :--- | :--- |
+| `opossum` (librería de Circuit Breaker para Node) | Añade una dependencia para unas 200 líneas, y su reloj interno complica las pruebas deterministas. El módulo propio recibe el reloj por inyección. |
+| Fail-open: dejar pasar el token si Redis no responde | Un token revocado (invitado expulsado, ADR 0007/0013) volvería a entrar justo cuando falla Redis, y el escenario 4 de seguridad dejaría de cumplirse. |
+| Solo `commandTimeout` en ioredis, sin circuito | Acota la espera a 1 s, pero cada petición la sigue pagando y Redis sigue recibiendo intentos mientras está caído. |
+| Cortacircuitos en Caddy (salud pasiva) | Ya existe (ADR 0032), pero trata a identity-api como un todo: no distingue qué dependencia falló, y un 503 de una réplica sana la saca de rotación. |
+| Mantener `npm start` | `npm` como PID 1 no garantiza reenviar SIGTERM a Node; `node` directo con tini sí lo garantiza. |
+
+## Consecuencias
+**Positivas**
+- Una dependencia caída o colgada ya no deja peticiones esperando: se responde en milisegundos con un 503 que el cliente sabe reintentar (`Retry-After`).
+- Ningún token válido recibe 401 por una falla de Redis, y ningún token sin verificar pasa.
+- Se cierra el pendiente del ADR 0032: SIGTERM drena la réplica sin depender del reintento de Caddy.
+
+**Negativas**
+- Mientras el circuito está abierto, hasta 5 s de peticiones fallan aunque Redis ya haya vuelto (se recupera con la siguiente llamada de prueba).
+- Con Redis caído, la salud pasiva de Caddy (`unhealthy_status 5xx`) puede sacar de rotación las réplicas por los 503 del `forward_auth`. El resultado para el cliente es el mismo (503 rápido), pero también afecta a las rutas que no usan Redis durante esos 10 s.
+
+**Riesgos**
+- El escenario R3 (Redis con Sentinel) cambia cómo se construye el cliente en `getRedisClient()`: debe conservar el envoltorio del circuito y el `commandTimeout`.
+- Los umbrales (5 fallos, 5 s, 1 s) se fijaron a mano. Se ajustan con la medición del stack completo.
+
+## Referencias
+- Código: `services/identity-api/src/resilience/`, `src/lifecycle/shutdown.ts`, `src/modules/tokens/revocation.ts`, `src/middlewares/centralAuth.ts`, `src/server.ts`, `docker-compose.yml`
+- Pruebas: `services/identity-api/tests/{circuitBreaker,shutdown,resilience.http}.test.ts`, `gateway/tests/test_resilience.py`
+- Banco: `bench/circuit_probe.mjs`
+- ADR relacionados: [0007](0007-revocacion-por-clave-redis-y-cierre-4001.md), [0030](0030-tickets-por-servicio-minimo-privilegio.md), [0032](0032-resiliencia-replicas-y-salud.md)
