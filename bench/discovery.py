@@ -176,18 +176,24 @@ def parse_access_log(text: str, prefix: str) -> list:
     return sorted(entries, key=lambda e: e["ts"])
 
 
+def served(entry: dict) -> bool:
+    """La petición la atendió su `upstream`. Caddy anota el último intentado aunque falle: un 503 tras
+    agotar lb_try_duration en una réplica colgada lleva su dirección sin que ella atendiera nada."""
+    return isinstance(entry.get("status"), int) and entry["status"] < 500
+
+
 def first_upstream_time(entries: list, upstream: str, after: float = 0.0) -> Optional[float]:
-    times = [e["ts"] for e in entries if e["upstream"] == upstream and e["ts"] >= after]
+    times = [e["ts"] for e in entries if e["upstream"] == upstream and e["ts"] >= after and served(e)]
     return min(times) if times else None
 
 
 def last_upstream_time(entries: list, upstream: str, after: float = 0.0) -> Optional[float]:
-    times = [e["ts"] for e in entries if e["upstream"] == upstream and e["ts"] >= after]
+    times = [e["ts"] for e in entries if e["upstream"] == upstream and e["ts"] >= after and served(e)]
     return max(times) if times else None
 
 
 def share_by_upstream(entries: list) -> dict:
-    counts = Counter(e["upstream"] for e in entries if e["upstream"])
+    counts = Counter(e["upstream"] for e in entries if e["upstream"] and served(e))
     total = sum(counts.values())
     return {upstream: round(count / total, 3) for upstream, count in sorted(counts.items())} if total else {}
 

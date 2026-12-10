@@ -106,6 +106,15 @@ class AccessLogTests(unittest.TestCase):
         self.assertEqual(discovery.last_upstream_time(entries, "172.20.0.5:8081"), 10.0)
         self.assertIsNone(discovery.first_upstream_time(entries, "172.20.0.9:8081"))
 
+    def test_a_failed_request_is_not_served_by_the_upstream_it_last_tried(self):
+        # Caddy pone en `upstream` el último intentado: un 503 tras agotar lb_try_duration en una réplica
+        # colgada lleva su dirección, pero esa réplica no atendió nada.
+        log = self.LOG + '\n{"ts":15.0,"status":503,"correlation_id":"disc-alta-3","upstream":"172.20.0.5:8081"}'
+        entries = discovery.parse_access_log(log, "disc-alta")
+        self.assertEqual(discovery.last_upstream_time(entries, "172.20.0.5:8081"), 10.0)
+        self.assertIsNone(discovery.first_upstream_time(entries, "172.20.0.5:8081", after=11.0))
+        self.assertEqual(discovery.share_by_upstream(entries), {"172.20.0.5:8081": 0.333, "172.20.0.7:8081": 0.667})
+
     def test_share_by_upstream(self):
         entries = discovery.parse_access_log(self.LOG, "disc-alta")
 
