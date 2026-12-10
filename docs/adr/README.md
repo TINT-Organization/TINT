@@ -40,6 +40,7 @@ Cada ADR de esta carpeta se escribió a partir de evidencia del repositorio (có
 | [0030](0030-tickets-por-servicio-minimo-privilegio.md) | Un ticket por servicio: audiencia propia y mínimo privilegio (Escenario 4) | Aceptada | 2026-11-23 | identity-api, sync, social, voice, stream, analytics, web, Android, infra |
 | [0031](0031-nginx-en-el-borde-y-caddy-como-router.md) | nginx en el borde y Caddy como router interno | Aceptada | 2026-11-23 | Infraestructura, CI |
 | [0032](0032-resiliencia-replicas-y-salud.md) | Resiliencia: réplicas de identity-api, salud y conmutación por error | Aceptada | 2026-11-23 | Infraestructura |
+| [0033](0033-load-balancer-identity-api-y-sync-core.md) | Load Balancer sobre réplicas de identity-api y sync-core (Prototipo 4, Performance · Scenario 1) | Aceptada | 2026-12-10 | Infraestructura, sync-core |
 | [0039](0039-interoperabilidad-whip-externo-con-adaptador.md) | Interoperabilidad: publicar desde OBS con un adaptador WHIP y una capa sin simulcast | Propuesta | 2026-12-09 | stream-core, infraestructura |
 
 ```mermaid
@@ -78,6 +79,7 @@ flowchart LR
     A6 --> A30["0030 un ticket por servicio (Escenario 4)"]
     A29 --> A31["0031 nginx en el borde, Caddy router"]
     A31 --> A32["0032 réplicas, salud y failover"]
+    A32 --> A33["0033 load balancer identity-api y sync-core"]
     A18 --> A39["0039 WHIP externo con adaptador (interoperabilidad)"]
 ```
 
@@ -87,7 +89,8 @@ Los números **0033–0039** quedan reservados para las decisiones del Prototipo
 
 | Número | Tema | Rama |
 | :--- | :--- | :--- |
-| 0033–0038 | Reservados para el Prototipo 4 | — |
+| 0033 | Load Balancer sobre réplicas de identity-api y sync-core (P1) | `feat/p1-load-balancer` |
+| 0034–0038 | Reservados para el Prototipo 4 | — |
 | 0039 | Interoperabilidad: WHIP externo (OBS) con adaptador | `feat/interop-whip-obs` |
 
 ## Formato

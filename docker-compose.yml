@@ -147,6 +147,10 @@ services:
     environment:
       IDENTITY_API_HOST: ${IDENTITY_API_HOST:-identity-api}
       IDENTITY_API_PORT: ${IDENTITY_API_PORT:-8081}
+      # sync-core con réplicas (ADR 0033): Caddy descubre cada réplica por DNS (host y puerto),
+      # como identity-api. SYNC_CORE_UPSTREAM queda para otros servicios no balanceados.
+      SYNC_CORE_HOST: ${SYNC_CORE_HOST:-sync-core}
+      SYNC_CORE_PORT: ${SYNC_CORE_PORT:-8080}
       SYNC_CORE_UPSTREAM: ${SYNC_CORE_UPSTREAM:-sync-core:8080}
       SOCIAL_CORE_UPSTREAM: ${SOCIAL_CORE_UPSTREAM:-social-core:8082}
       ANALYTICS_UPSTREAM: ${ANALYTICS_UPSTREAM:-analytics:8084}
@@ -470,13 +474,15 @@ services:
 
   # Canal Sync (Go). JWT_SECRET debe ser el mismo que usa identity-api.
   sync-core:
+    # ADR 0033: réplicas sin estado propio (reloj maestro, presencia y bus viven en Redis, ADR 0003);
+    # Caddy las reparte. Sin container_name ni puerto de host, igual que identity-api (ADR 0032).
     restart: unless-stopped
     deploy:
+      replicas: ${SYNC_CORE_REPLICAS:-2}
       resources:
         limits:
           memory: 512M
     build: ./services/sync-core
-    container_name: tint-sync-core
     networks:
       - app
       - data
@@ -495,8 +501,6 @@ services:
       JWT_AUDIENCE: tint:sync
       ALLOWED_ORIGINS: ${SYNC_ALLOWED_ORIGINS:-localhost:5173,127.0.0.1:5173,localhost}
       LOG_LEVEL: ${LOG_LEVEL:-info}
-    ports:
-      - "8083:8080"
     healthcheck:
       test: ["CMD", "wget", "--spider", "--quiet", "http://localhost:8080/healthz"]
       interval: 10s

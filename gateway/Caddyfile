@@ -43,6 +43,26 @@
     }
 }
 
+# sync-core con réplicas (ADR 0033): mismo patrón que identity-api. El DNS de Docker devuelve una IP
+# por réplica y Caddy reparte las conexiones /ws/sync por menor número de conexiones. P1 usa el DNS
+# de Docker; la política de reparto es la que R2 (service discovery) podrá cambiar. Son conexiones
+# WebSocket de larga vida: least_conn reparte mejor que round-robin cuando unas duran más que otras.
+(sync_upstream) {
+    dynamic a {$SYNC_CORE_HOST:sync-core} {$SYNC_CORE_PORT:8080} {
+        refresh 5s
+    }
+    lb_policy least_conn
+    # Salud pasiva: la réplica que falla sale de rotación 10 s (Caddy no sondea upstreams dinámicos;
+    # la salud activa la da el healthcheck de Compose).
+    fail_duration 10s
+    max_fails 3
+    unhealthy_status 5xx
+    transport http {
+        dial_timeout 5s
+        response_header_timeout 5s
+    }
+}
+
 http://:8080 {
     @missing_correlation not header X-Correlation-ID *
     request_header @missing_correlation X-Correlation-ID {http.request.uuid}
@@ -186,8 +206,8 @@ http://:8080 {
     }
 
     @sync path /ws/sync /ws/sync/*
-    reverse_proxy @sync {$SYNC_CORE_UPSTREAM:sync-core:8080} {
-        import service_timeout
+    reverse_proxy @sync {
+        import sync_upstream
     }
 
     @social path /ws/social /ws/social/*
