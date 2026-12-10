@@ -165,8 +165,22 @@ http://:8080 {
         import service_timeout
     }
 
+    # Interoperabilidad (ADR 0039): ingesta WHIP de clientes externos como OBS. forward_auth ya exigió
+    # un ticket tint:stream (la ruta está bajo /api/v1/stream/); el hook de whip-ingest comprueba con
+    # stream-core que sea del host de esa sala. MediaMTX espera /{sala}/whip[/{sesión}] y devuelve un
+    # Location sin el prefijo público: se reescribe para que PATCH/DELETE vuelvan por aquí.
+    @whip_ingest path_regexp whip_ingest ^/api/v1/stream/ingest/([A-Za-z0-9_-]{1,64}/whip(/[A-Za-z0-9-]+)?)$
+    reverse_proxy @whip_ingest {$WHIP_INGEST_UPSTREAM:whip-ingest:8889} {
+        rewrite /{re.whip_ingest.1}?{query}
+        header_down Location ^/ /api/v1/stream/ingest/
+        import service_timeout
+    }
+
     # Transmisión en vivo: señalización WHIP/WHEP por HTTP (HU-LIVE-06, ADR 0018).
-    @stream_api path /api/v1/stream/*
+    @stream_api {
+        path /api/v1/stream/*
+        not path /api/v1/stream/ingest/*
+    }
     reverse_proxy @stream_api {$STREAM_CORE_UPSTREAM:stream-core:8086} {
         import discovered stream-core
         import service_timeout

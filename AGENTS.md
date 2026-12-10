@@ -15,6 +15,7 @@ Este repositorio es un monorepo multi-lenguaje (Go, TypeScript, Python y C++). *
 | Bitácora de auditoría | `services/audit-log` | Python 3.11, Redis Streams, PostgreSQL (solo INSERT + cadena de hashes), sin API pública | [services/audit-log/AGENTS.md](services/audit-log/AGENTS.md) |
 | Voz | `services/voice-core` | C++23, Boost.Beast, hiredis, WebRTC P2P (solo señalización) | [services/voice-core/AGENTS.md](services/voice-core/AGENTS.md) |
 | Transmisión en vivo | `services/stream-core` | C++23, libdatachannel v0.24.6 (SFU, WHIP/WHEP), Boost.Beast, hiredis | [services/stream-core/AGENTS.md](services/stream-core/AGENTS.md) |
+| Ingesta WHIP externa (OBS) | `services/whip-ingest` | MediaMTX 1.22.1, GStreamer (H.264 → VP8), hook en Python 3.11 (stdlib) | [services/whip-ingest/README.md](services/whip-ingest/README.md) |
 | Infra / CI | raíz, `.github/`, `scripts/`, `gateway/`, `reverse-proxy/`, `discovery/` | Docker Compose, GitHub Actions, nginx 1.27.5 en el borde ([ADR 0031](docs/adr/0031-nginx-en-el-borde-y-caddy-como-router.md)), Caddy 2.9.1 compilado con `caddy-ratelimit` v0.1.0 (límite de tasa del gateway, [ADR 0028](docs/adr/0028-limites-y-cabeceras-de-seguridad-en-el-gateway.md)) y el plugin de upstreams `consul` (`gateway/consul`, Go), registro de servicios Consul 2.1.1 con el registrador `discovery/registrar` (Go, sin dependencias; [ADR 0036](docs/adr/0036-service-discovery-con-consul.md)) | este archivo |
 
 ## Documentación
@@ -34,7 +35,7 @@ La documentación de features vive en [`docs/`](docs/README.md), con diagramas M
 2. **TDD obligatorio:** Red → Green → Refactor. Cobertura mínima **85 %** por servicio; el CI (`.github/workflows/ci-pipeline.yml`) bloquea el merge si no se cumple.
 3. **Conventional Commits en español:** `tipo(alcance): descripción`, con el dominio como alcance: `feat(sync-core): …`, `fix(identity-api): …`, `docs(web): …`, `perf(sync-core): …`, `ci: …`, `chore: …`. El cuerpo explica el *porqué* y, si hay mediciones, las incluye.
 4. **Ramas:** `main` (producción) y `develop` (integración) están protegidas. Trabaja en `feat/*`, `fix/*` o `chore/*` y abre el PR hacia `develop`.
-5. **Infraestructura local:** `docker compose up -d` (PostgreSQL, Redis, MinIO, media-worker, analytics, audit-log, social-core, sync-core, voice-core, stream-core, coturn, el registro de servicios —Consul y el registrador, [ADR 0036](docs/adr/0036-service-discovery-con-consul.md)— y el Firebase Auth Emulator para el login local del host, [ADR 0024](docs/adr/0024-login-local-con-firebase-auth-emulator.md)). **Nunca subas `.env`** ni credenciales; documenta las variables nuevas en el `.env.example` correspondiente. Los secretos se inyectan en tiempo de creación desde `.env` sin fallbacks inseguros en Compose (ADR 0022).
+5. **Infraestructura local:** `docker compose up -d` (PostgreSQL, Redis, MinIO, media-worker, analytics, audit-log, social-core, sync-core, voice-core, stream-core, whip-ingest, coturn, el registro de servicios —Consul y el registrador, [ADR 0036](docs/adr/0036-service-discovery-con-consul.md)— y el Firebase Auth Emulator para el login local del host, [ADR 0024](docs/adr/0024-login-local-con-firebase-auth-emulator.md)). **Nunca subas `.env`** ni credenciales; documenta las variables nuevas en el `.env.example` correspondiente. Los secretos se inyectan en tiempo de creación desde `.env` sin fallbacks inseguros en Compose (ADR 0022).
 6. **Verificación:** `make test-all` antes de abrir un PR, más los comandos propios del dominio.
 7. **Archivos ajenos:** los `.docx` de planeación en la raíz no se versionan. No los agregues a commits.
 8. **Dependencias:** no agregues dependencias sin justificarlas en el commit y en el Stack Técnico del `AGENTS.md` del dominio. Fija versiones exactas en Go y prefiere versiones exactas en npm.
@@ -82,7 +83,7 @@ Cambiar uno exige actualizar **ambos lados**, sus pruebas y [docs/arquitectura.m
 | `identity-api` | `npm ci` · `npm run typecheck` · `npx vitest run --coverage` |
 | `apps/web` | `npm ci` · `npm run lint` · `npm run typecheck` · `npx vitest run --coverage` · `npm run build` |
 | `apps/android` | `./gradlew testDebugUnitTest koverVerifyDebug assembleDebug` (JDK 17) |
-| Python (`media-worker`, `analytics`, `audit-log`) | `ruff check . && ruff format --check .` · `pytest --cov=src --cov-fail-under=85` |
+| Python (`media-worker`, `analytics`, `audit-log`, `whip-ingest`) | `ruff check . && ruff format --check .` · `pytest --cov=src --cov-fail-under=85` |
 | C++ (`voice-core`) | `clang-format --dry-run --Werror` · `ctest` con `-DVOICE_SANITIZE=address` y `=thread` · `gcovr --fail-under-line 85` (`make test-cpp`; ver su AGENTS.md para correrlo en Docker) |
 | Carga del Canal Sync | `k6 run -e VUS=50 -e DURATION=20s services/sync-core/loadtest/sync.js` (CI); 500 VUs desde otra máquina |
 | Infra / Secretos / Redes | `make secrets` (contrato estático y sintaxis compose) · `python3 -m unittest discover -s gateway/tests` (incluye la segmentación de red) · escaneo Gitleaks en CI |

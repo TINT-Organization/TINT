@@ -601,7 +601,7 @@ Cada capa tiene su red de Compose y cada servicio entra solo en las que necesita
 | `data` | Datos | PostgreSQL, Redis, MongoDB, MinIO y los servicios que los usan; en producción es `internal: true` |
 | `media` | Medios | MinIO y gateway (URLs firmadas) |
 
-`web`, `gateway` y el emulador no pertenecen a `data`; `media-worker` y `audit-log` solo a `data`. coturn usa la red del host. En desarrollo las bases publican en `127.0.0.1`; en producción no publican nada (stream-core conserva su UDP de medios; MinIO ya no publica 9000, ADR 0031). Las reglas las comprueba `gateway/tests/test_network_segmentation.py`.
+`web`, `gateway` y el emulador no pertenecen a `data`; `media-worker` y `audit-log` solo a `data`. coturn usa la red del host. En desarrollo las bases publican en `127.0.0.1`; en producción no publican nada (stream-core y whip-ingest conservan su UDP de medios; MinIO ya no publica 9000, ADR 0031). whip-ingest solo pertenece a `app` (ADR 0039). Las reglas las comprueba `gateway/tests/test_network_segmentation.py`.
 
 ## 8. Puertos locales
 
