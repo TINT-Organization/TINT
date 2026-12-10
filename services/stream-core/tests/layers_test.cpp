@@ -66,6 +66,25 @@ TEST(SimulcastDemux, RejectsRidNotInOffer) {
   EXPECT_FALSE(layer(d, pkt(0xD, "h"), 0));
 }
 
+TEST(SimulcastDemux, WithoutRidsFirstSsrcIsTheOnlyLayer) {
+  // Publicador WHIP sin simulcast (ADR 0039): sin extensión rid, el primer SSRC es la capa 0.
+  SimulcastDemux d(kRidExt, {});
+  EXPECT_EQ(layer(d, pkt(0xA), 0), 0);
+  EXPECT_EQ(layer(d, pkt(0xA, "", 2), 10), 0);
+  EXPECT_FALSE(layer(d, pkt(0xB), 20)) << "un segundo SSRC (RTX) no reemplaza la capa";
+  EXPECT_EQ(d.ssrc_of(0), 0xAu);
+  EXPECT_FALSE(d.ssrc_of(2));
+  EXPECT_TRUE(d.active(0, 20));
+}
+
+TEST(SimulcastDemux, WithoutRidsRelearnsSsrcAfterReset) {
+  SimulcastDemux d(kRidExt, {});
+  layer(d, pkt(0xA), 0);
+  d.reset();
+  EXPECT_EQ(layer(d, pkt(0xB), 10), 0);
+  EXPECT_EQ(d.ssrc_of(0), 0xBu);
+}
+
 TEST(SimulcastDemux, MarksLayerInactiveAfter1sWithoutPackets) {
   SimulcastDemux d(kRidExt, kRids);
   layer(d, pkt(0xA, "h"), 1000);
