@@ -26,7 +26,7 @@
 - trivia programada por minuto del stream;
 - voz en modo escenario.
 
-**Backlog:** grabación VOD, restream RTMP, momentos destacados, viewer en Android, publicar desde OBS (WHIP sin DataChannel).
+**Backlog:** grabación VOD, restream RTMP, momentos destacados, viewer en Android, publicar desde OBS (en curso, ADR 0039: stream-core ya acepta WHIP de una capa sin DataChannel).
 
 ## 2. Vista general
 
@@ -67,8 +67,8 @@ Para todas las rutas: `Authorization: Bearer <ticket stream>` (HS256, `iss`, `au
 | El token es de otra sala o la sesión es de otro | `403 FORBIDDEN` |
 | Un participante intenta publicar | `403 FORBIDDEN_ROLE` |
 | `Content-Type` distinto de `application/sdp` | `415 UNSUPPORTED_MEDIA_TYPE` |
-| SDP vacío, de más de 64 KiB, sin VP8/Opus o sin `rid` (vídeo) | `400 INVALID_SDP` |
-| Oferta sin `m=application` | `400 DATACHANNEL_REQUIRED` |
+| SDP vacío, de más de 64 KiB o sin VP8/Opus; vídeo con `rid` pero sin la extensión `rtp-stream-id` o con más de 3 `rid`; más de un `m=application` | `400 INVALID_SDP` |
+| WHEP sin `m=application` (el DataChannel del viewer es obligatorio) | `400 DATACHANNEL_REQUIRED` |
 | WHEP que no es `recvonly` | `400 INVALID_SDP` |
 | La sala no tiene transmisión habilitada (`room:{id}:stream:enabled` no existe) | `404 STREAM_NOT_FOUND` |
 | Sala deshabilitada (`room:{id}:closed`) | `410 ROOM_DISABLED` |
@@ -77,6 +77,7 @@ Para todas las rutas: `Authorization: Bearer <ticket stream>` (HS256, `iss`, `au
 | Redis no responde | `503` (falla cerrado) |
 
 Otras reglas:
+- **WHIP de vídeo sin `rid` = una sola capa** y el DataChannel del host es **opcional** (ADR 0039). Es lo que publica el adaptador de OBS y cualquier cliente WHIP sin simulcast; sin DataChannel, ese host no recibe `stream_state`, `host_stats` ni `scene`.
 - Si el host repite el WHIP mientras transmite, **reemplaza** su sesión anterior (por ejemplo, al recargar la pestaña).
 - Un viewer que llega antes que el host queda en `waiting`.
 

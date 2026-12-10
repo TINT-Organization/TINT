@@ -277,13 +277,29 @@ TEST_F(RequestDecision, OfferWithoutVp8_400) {
   EXPECT_NE(p.message.find("VP8"), std::string::npos);
 }
 
-TEST_F(RequestDecision, WhipOfferWithoutRidSimulcast400) {
+TEST_F(RequestDecision, WhipOfferWithoutRidIsSingleLayer201) {
+  // Cliente WHIP externo sin simulcast (adaptador de OBS, ADR 0039): una sola capa.
   std::string sdp = kChromeWhipVideoOffer;
   for (auto rid : {"a=rid:h send\r\n", "a=rid:m send\r\n", "a=rid:l send\r\n"})
     sdp.erase(sdp.find(rid), std::string(rid).size());
+  EXPECT_NO_FATAL_FAILURE(command<WhipCommand>(run(whip(host_token, sdp))));
+}
+
+TEST_F(RequestDecision, WhipRidsWithoutRidExtension400) {
+  std::string sdp = kChromeWhipVideoOffer;
+  auto ext = sdp.find("urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id");
+  ASSERT_NE(ext, std::string::npos);
+  auto start = sdp.rfind("a=extmap", ext);
+  sdp.erase(start, sdp.find("\r\n", ext) + 2 - start);
   auto p = problem(run(whip(host_token, sdp)));
   EXPECT_EQ(p.code, "INVALID_SDP");
   EXPECT_NE(p.message.find("simulcast"), std::string::npos);
+}
+
+TEST_F(RequestDecision, WhipOfferWithMoreThanThreeRids400) {
+  std::string sdp = kChromeWhipVideoOffer;
+  sdp.insert(sdp.find("a=rid:h send"), "a=rid:x send\r\n");
+  EXPECT_EQ(problem(run(whip(host_token, sdp))).code, "INVALID_SDP");
 }
 
 TEST_F(RequestDecision, WhipOfferWithExtraTrack400) {
@@ -293,10 +309,16 @@ TEST_F(RequestDecision, WhipOfferWithExtraTrack400) {
   EXPECT_EQ(problem(run(whip(host_token, sdp))).code, "INVALID_SDP");
 }
 
-TEST_F(RequestDecision, WhipOfferWithoutDataChannel400) {
+TEST_F(RequestDecision, WhipOfferWithoutDataChannelIsAccepted) {
+  // El DataChannel del host es opcional para publicar (ADR 0039); el del viewer sigue siendo obligatorio.
   std::string sdp = kChromeWhipVideoOffer.substr(0, kChromeWhipVideoOffer.find("m=application"));
-  auto p = problem(run(whip(host_token, sdp)));
-  EXPECT_EQ(p.code, "DATACHANNEL_REQUIRED");
+  EXPECT_NO_FATAL_FAILURE(command<WhipCommand>(run(whip(host_token, sdp))));
+}
+
+TEST_F(RequestDecision, WhipOfferWithTwoDataChannels400) {
+  std::string sdp = kChromeWhipVideoOffer;
+  sdp += sdp.substr(sdp.find("m=application"));
+  EXPECT_EQ(problem(run(whip(host_token, sdp))).code, "INVALID_SDP");
 }
 
 TEST_F(RequestDecision, AudioWhipAcceptsOnlyOpus) {

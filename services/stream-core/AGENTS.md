@@ -4,7 +4,7 @@
 Eres el agente de la **Transmisión en vivo** de TINT. El host transmite su pantalla (cámara opcional y audio del PC) y el servidor reenvía esa señal a cada espectador (**SFU**). stream-core:
 
 - **Señaliza por HTTP (WHIP/WHEP)** a través del gateway (R8, HU-LIVE-06).
-- **Reenvía medios sin transcodificar**: VP8 con simulcast de 3 capas (`l`/`m`/`h`) y Opus estéreo. Elige la capa de cada viewer y reescribe SSRC/seq/ts/PictureID para que el viewer vea una secuencia continua.
+- **Reenvía medios sin transcodificar**: VP8 con simulcast de 3 capas (`l`/`m`/`h`), o una sola capa si la oferta WHIP no trae `rid` (clientes externos, ADR 0039), y Opus estéreo. Elige la capa de cada viewer y reescribe SSRC/seq/ts/PictureID para que el viewer vea una secuencia continua.
 - **Controla el ciclo de vida**: `waiting → live → reconnecting (gracia 60 s) → ended`. Cuando vence la gracia, pide a identity-api que deshabilite la sala.
 - **Avisa por DataChannel** (`stream_state`, `viewer_count`, `scene`, `host_stats`).
 
