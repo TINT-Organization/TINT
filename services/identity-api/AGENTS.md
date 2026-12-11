@@ -148,7 +148,9 @@ Middlewares: `requireAuthHost`, `requireRoomOwner` (no filtra por estado de la s
 | :--- | :--- | :--- |
 | `IDENTITY_API_PORT` | `8081` | Puerto HTTP |
 | `DATABASE_URL` | `postgres://tint:tint@localhost:5432/tint` | PostgreSQL |
-| `REDIS_URL` | `redis://localhost:6379` | Revocación, `media:uploads`, `analytics:events` y `audit:events` |
+| `REDIS_URL` | `redis://localhost:6379` | Revocación, `media:uploads`, `analytics:events` y `audit:events`. En modo Sentinel, la dirección del primario la dan los Sentinels |
+| `REDIS_SENTINEL_ADDRS` | — (vacía) | Lista de Sentinels `host:puerto` separados por coma (R3, patrón Cluster). Con valor, el cliente descubre el primario por los Sentinels en lugar de usar `REDIS_URL`; vacía = una sola instancia |
+| `REDIS_MASTER_NAME` | `mymaster` | Nombre del primario vigilado por los Sentinels. Obligatorio en modo Sentinel (vacío con `REDIS_SENTINEL_ADDRS` definido → no arranca) |
 | `FIREBASE_PROJECT_ID` | — (**obligatoria**) | `iss`/`aud` de los ID tokens |
 | `FIREBASE_AUTH_EMULATOR_HOST` | — (compose dev: `firebase-auth-emulator:9099`) | **Solo desarrollo.** Activa el modo emulador: acepta ID tokens `alg: none` (firma vacía) con `iss`/`aud`/`exp`/`sub` válidos. Falla cerrado: el proceso no arranca con `NODE_ENV=production` ni con un `FIREBASE_PROJECT_ID` sin prefijo `demo-` ([ADR 0024](../../docs/adr/0024-login-local-con-firebase-auth-emulator.md)) |
 | `NODE_ENV` | `development` (imagen: `production`; compose dev: `development`) | `production` prohíbe el modo emulador |

@@ -55,6 +55,11 @@ const envSchema = z.object({
   SERVICE_TICKET_TTL_SECONDS: z.coerce.number().int().positive().max(MAX_TICKET_TTL_SECONDS).default(600),
   DATABASE_URL: z.string().default('postgres://tint:tint@localhost:5432/tint'),
   REDIS_URL: z.string().default('redis://localhost:6379'),
+  // Lista de Sentinels host:puerto separados por coma (R3, patrón Cluster). Con valor,
+  // el cliente descubre el primario por los Sentinels; vacía = una sola instancia.
+  REDIS_SENTINEL_ADDRS: z.preprocess((v) => (v === '' ? undefined : v), z.string().optional()),
+  // Nombre del primario vigilado por los Sentinels; obligatorio en modo Sentinel.
+  REDIS_MASTER_NAME: z.string().trim().default('mymaster'),
   // MinIO / S3: firmado de URLs GET para reproducir el vídeo de la sala.
   MINIO_ENDPOINT: z.string().url().default('http://localhost:9000'),
   // Host que ve el navegador (la firma SigV4 incluye el host). Por defecto = MINIO_ENDPOINT.
@@ -83,6 +88,13 @@ export const DEMO_PROJECT_PREFIX = 'demo-';
 export function parseEnv(source: Record<string, string | undefined>) {
   return envSchema
     .superRefine((value, ctx) => {
+      if (value.REDIS_SENTINEL_ADDRS && value.REDIS_MASTER_NAME === '') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['REDIS_MASTER_NAME'],
+          message: 'REDIS_MASTER_NAME es obligatorio en modo Sentinel (REDIS_SENTINEL_ADDRS definido)',
+        });
+      }
       if (!value.FIREBASE_AUTH_EMULATOR_HOST) return;
       if (value.NODE_ENV === 'production') {
         ctx.addIssue({

@@ -45,6 +45,34 @@ describe('parseEnv: modo Firebase Auth Emulator (ADR 0024)', () => {
   });
 });
 
+describe('parseEnv: Redis Sentinel (R3, patrón Cluster)', () => {
+  it('sin REDIS_SENTINEL_ADDRS el modo Sentinel queda desactivado', () => {
+    const env = parseEnv({ ...base });
+    expect(env.REDIS_SENTINEL_ADDRS).toBeUndefined();
+    expect(env.REDIS_MASTER_NAME).toBe('mymaster');
+  });
+
+  it('una cadena vacía en REDIS_SENTINEL_ADDRS cuenta como desactivado', () => {
+    expect(parseEnv({ ...base, REDIS_SENTINEL_ADDRS: '' }).REDIS_SENTINEL_ADDRS).toBeUndefined();
+  });
+
+  it('acepta una lista de Sentinels con REDIS_MASTER_NAME', () => {
+    const env = parseEnv({
+      ...base,
+      REDIS_SENTINEL_ADDRS: 'sentinel-1:26379, sentinel-2:26379 ,sentinel-3:26379',
+      REDIS_MASTER_NAME: 'tint-primary',
+    });
+    expect(env.REDIS_SENTINEL_ADDRS).toBe('sentinel-1:26379, sentinel-2:26379 ,sentinel-3:26379');
+    expect(env.REDIS_MASTER_NAME).toBe('tint-primary');
+  });
+
+  it('se niega a arrancar con Sentinels pero REDIS_MASTER_NAME vacío (falla cerrado)', () => {
+    expect(() =>
+      parseEnv({ ...base, REDIS_SENTINEL_ADDRS: 'sentinel-1:26379', REDIS_MASTER_NAME: '' }),
+    ).toThrow(/REDIS_MASTER_NAME/);
+  });
+});
+
 describe('parseEnv: audiencias por servicio (ADR 0030)', () => {
   it('la audiencia propia de identity-api es tint:api por defecto', () => {
     expect(parseEnv({ ...base }).JWT_AUDIENCE).toBe('tint:api');
