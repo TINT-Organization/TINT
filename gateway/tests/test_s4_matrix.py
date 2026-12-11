@@ -134,6 +134,38 @@ class FailoverTests(unittest.TestCase):
             {"s": -1, "total": 1, "fallidas": 0}, {"s": 0, "total": 2, "fallidas": 1}, {"s": 1, "total": 1, "fallidas": 0}])
 
 
+class SyncRedisFailoverTests(unittest.TestCase):
+    def test_summary_counts_window_and_recovery(self):
+        # Comandos SEEK del host: (segundos desde el inicio, ACK recibido). El primario cae a 3.0 s.
+        cmds = [(0.0, True), (0.25, True), (3.25, False), (3.5, False), (3.75, False),
+                (10.25, True), (10.5, True)]
+
+        out = failover.summarize_sync_commands(cmds, kill_at=3.0)
+
+        self.assertEqual((out["total"], out["ok"], out["fallidos"]), (7, 4, 3))
+        self.assertEqual(out["primer_fallo_s"], 0.25)
+        self.assertEqual(out["ultimo_fallo_s"], 0.75)
+        # Recuperación: primer ACK tras el último comando fallido, relativo a la caída.
+        self.assertEqual(out["recupera_s"], 7.25)
+        self.assertEqual(out["pct_ok"], round(100.0 * 4 / 7, 2))
+
+    def test_summary_without_failures_has_no_recovery(self):
+        out = failover.summarize_sync_commands([(0.0, True), (1.0, True)], kill_at=0.5)
+
+        self.assertEqual(out["fallidos"], 0)
+        self.assertNotIn("recupera_s", out)
+        self.assertNotIn("primer_fallo_s", out)
+
+    def test_primary_container_maps_sentinel_ip_to_name(self):
+        containers = {
+            "tint-redis": "172.19.0.2",
+            "tint-redis-replica": "172.19.0.3",
+        }
+
+        self.assertEqual(failover.redis_primary_container("172.19.0.3", containers), "tint-redis-replica")
+        self.assertIsNone(failover.redis_primary_container("172.19.0.9", containers))
+
+
 class UnbuiltImageTests(unittest.TestCase):
     COMPOSE = "services:\n  gateway:\n    image: caddy:2.9-alpine\n  web:\n    build:\n      context: ./apps/web\nvolumes:\n  x:\n"
 
