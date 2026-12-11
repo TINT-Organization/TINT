@@ -25,7 +25,9 @@ ADR = ROOT / "docs" / "adr" / "0027-segmentacion-de-red-por-capas.md"
 ADR_INDEX = ROOT / "docs" / "adr" / "README.md"
 
 STORES = ("postgres", "redis", "mongodb", "minio")
-DATA_HELPERS = ("minio-init", "mongo-init")
+# Hot Spare de PostgreSQL (ADR 0035): el standby, su router y su centinela son parte de la capa de datos.
+DATA_HA = ("postgres-replica", "pg-router", "pg-sentinel")
+DATA_HELPERS = ("minio-init", "mongo-init", "postgres-init")
 # Servicios que hablan con un almacén (y por eso viven también en `data`).
 DATA_CLIENTS = (
     "identity-api",
@@ -38,8 +40,8 @@ DATA_CLIENTS = (
     "voice-core",
     "stream-core",
 )
-# Nombres con los que las variables de entorno apuntan a cada almacén.
-STORE_HOSTS = ("postgres:", "redis:", "mongodb:", "minio:")
+# Nombres con los que las variables de entorno apuntan a cada almacén (PostgreSQL, por pg-router).
+STORE_HOSTS = ("pg-router:", "redis:", "mongodb:", "minio:")
 
 
 class _ComposeLoader(yaml.SafeLoader):
@@ -104,7 +106,7 @@ class LayerIsolationTests(unittest.TestCase):
         self.services = load(COMPOSE)["services"]
 
     def test_stores_live_in_data_and_never_in_edge_or_app(self):
-        for name in STORES + DATA_HELPERS:
+        for name in STORES + DATA_HA + DATA_HELPERS:
             with self.subTest(service=name):
                 nets = networks_of(self.services[name])
                 self.assertIn("data", nets)
@@ -120,7 +122,7 @@ class LayerIsolationTests(unittest.TestCase):
 
     def test_only_services_that_use_a_store_join_data(self):
         on_data = {n for n, s in self.services.items() if "data" in networks_of(s)}
-        self.assertEqual(on_data, set(STORES + DATA_HELPERS + DATA_CLIENTS))
+        self.assertEqual(on_data, set(STORES + DATA_HA + DATA_HELPERS + DATA_CLIENTS))
         for name in DATA_CLIENTS:
             with self.subTest(service=name):
                 self.assertTrue(
@@ -149,16 +151,23 @@ class ReachabilityTests(unittest.TestCase):
         return bool(networks_of(self.services[a]) & networks_of(self.services[b]))
 
     def test_every_client_shares_a_network_with_each_store_it_uses(self):
-        host_to_service = {"postgres:": "postgres", "redis:": "redis", "mongodb:": "mongodb", "minio:": "minio"}
+        host_to_service = {"pg-router:": "pg-router", "redis:": "redis", "mongodb:": "mongodb", "minio:": "minio"}
         for name in DATA_CLIENTS:
             env = env_values(self.services[name])
             for host, store in host_to_service.items():
                 if host in env:
                     with self.subTest(service=name, store=store):
                         self.assertTrue(self.shares_network(name, store))
-        for helper, store in (("minio-init", "minio"), ("mongo-init", "mongodb")):
+        for helper, store in (("minio-init", "minio"), ("mongo-init", "mongodb"), ("postgres-init", "pg-router")):
             with self.subTest(service=helper):
                 self.assertTrue(self.shares_network(helper, store))
+
+    def test_the_hot_spare_parts_reach_each_other(self):
+        """ADR 0035: el router y el centinela ven ambos nodos y el router ve al centinela."""
+        for a, b in (("pg-router", "postgres"), ("pg-router", "postgres-replica"), ("pg-router", "pg-sentinel"),
+                     ("pg-sentinel", "postgres"), ("pg-sentinel", "postgres-replica")):
+            with self.subTest(a=a, b=b):
+                self.assertTrue(self.shares_network(a, b))
 
     def test_gateway_reaches_every_upstream(self):
         for upstream in ("web", "identity-api", "sync-core", "social-core", "analytics", "voice-core", "stream-core"):
@@ -185,10 +194,16 @@ class PublishedPortsTests(unittest.TestCase):
 
     def test_development_binds_store_ports_to_loopback_only(self):
         """Depurar desde el portátil sigue funcionando, pero la LAN ya no ve las bases de datos."""
-        for name in ("postgres", "redis", "mongodb"):
+        for name in ("pg-router", "redis", "mongodb"):
             with self.subTest(service=name):
                 for port in self.base[name]["ports"]:
                     self.assertTrue(str(port).startswith("127.0.0.1:"), f"{name} publica {port}")
+
+    def test_postgres_nodes_and_sentinel_publish_nothing(self):
+        """ADR 0035: la base solo se alcanza por pg-router, también desde el host."""
+        for name in ("postgres", "postgres-replica", "pg-sentinel", "postgres-init"):
+            with self.subTest(service=name):
+                self.assertNotIn("ports", self.base[name])
 
     def test_development_publishes_minio_console_on_loopback_and_api_for_the_browser(self):
         ports = [str(p) for p in self.base["minio"]["ports"]]
@@ -197,7 +212,7 @@ class PublishedPortsTests(unittest.TestCase):
 
     def test_production_stops_publishing_the_stores(self):
         production = PRODUCTION_COMPOSE.read_text(encoding="utf-8")
-        for name in ("postgres", "redis", "mongodb"):
+        for name in ("pg-router", "redis", "mongodb"):
             with self.subTest(service=name):
                 self.assertIn(f"  {name}:\n    ports: !reset []", production)
 

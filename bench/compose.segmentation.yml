@@ -8,7 +8,7 @@ networks:
     internal: true
 
 services:
-  postgres:
+  pg-router:
     ports: !reset []
 
   redis:

@@ -16,6 +16,16 @@ services:
     image: tint-monorepo-web:${BENCH_IMAGE_TAG:-latest}
   postgres:
     container_name: !reset null
+  postgres-replica:
+    container_name: !reset null
+  postgres-init:
+    container_name: !reset null
+  pg-sentinel:
+    container_name: !reset null
+    image: tint-monorepo-pg-sentinel:${BENCH_IMAGE_TAG:-latest}
+  pg-router:
+    container_name: !reset null
+    image: tint-monorepo-pg-router:${BENCH_IMAGE_TAG:-latest}
   redis:
     container_name: !reset null
   minio:

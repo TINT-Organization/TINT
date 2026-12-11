@@ -25,7 +25,7 @@ services:
           MINIO_ROOT_USER MINIO_ROOT_PASSWORD MINIO_BUCKET \
           JWT_SECRET JWT_ISSUER FIREBASE_PROJECT_ID TURN_SECRET \
           MONGO_ROOT_PASSWORD MONGO_URI INTERNAL_API_SECRET \
-          MONGO_APP_PASSWORD CHAT_META_PEPPER; do
+          MONGO_APP_PASSWORD CHAT_META_PEPPER REPLICATION_PASSWORD; do
           value=$$(printenv "$$variable" || true)
           if [ -z "$$value" ]; then
             missing="$$missing\n  - $$variable"
@@ -202,6 +202,10 @@ services:
       timeout: 5s
       retries: 5
 
+  # Hot Spare de PostgreSQL (escenario R1, ADR 0035). Dos nodos simétricos: `postgres` (nace
+  # primario) y `postgres-replica` (standby síncrono por streaming replication con slot). Los
+  # servicios nunca los llaman directo: usan pg-router, que solo pasa tráfico al primario que elige
+  # pg-sentinel. Sin puertos publicados; para depurar: docker compose exec postgres psql ...
   postgres:
     restart: unless-stopped
     deploy:
@@ -213,19 +217,154 @@ services:
     networks:
       - data
     <<: *env-check
-    environment:
+    entrypoint: &pg-entrypoint ["sh", "/usr/local/bin/tint-pg-entrypoint"]
+    # wal_log_hints: lo exige pg_rewind para volver a unir un primario viejo. El tope del slot
+    # evita que un standby caído llene el disco del primario con WAL retenido.
+    command: &pg-command
+      - postgres
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+      - -c
+      - wal_log_hints=on
+      - -c
+      - max_slot_wal_keep_size=1GB
+    environment: &pg-env
       POSTGRES_USER: ${POSTGRES_USER:-tint}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-tint}
-    ports:
-      - "127.0.0.1:5432:5432"
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD}
+      PG_NODE_NAME: postgres
+      # Datos vacíos: clona si ya hay un primario (p. ej. el nodo 2 tras una conmutación) o initdb.
+      PG_BOOTSTRAP: initdb-or-clone
     volumes:
       - postgres-data:/var/lib/postgresql/data
-    healthcheck:
+      - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./postgres/entrypoint.sh:/usr/local/bin/tint-pg-entrypoint:ro
+    healthcheck: &pg-health
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tint} -d ${POSTGRES_DB:-tint}"]
       interval: 5s
       timeout: 5s
       retries: 10
+      start_period: 60s
+
+  postgres-replica:
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    image: postgres:16-alpine
+    container_name: tint-postgres-replica
+    networks:
+      - data
+    # Clona solo cuando ya existe el rol replicator (postgres-init, por pg-router).
+    depends_on:
+      env-check:
+        condition: service_completed_successfully
+      postgres-init:
+        condition: service_completed_successfully
+    entrypoint: *pg-entrypoint
+    command: *pg-command
+    environment:
+      <<: *pg-env
+      PG_NODE_NAME: postgres-replica
+      PG_BOOTSTRAP: clone
+    volumes:
+      - postgres-replica-data:/var/lib/postgresql/data
+      - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./postgres/entrypoint.sh:/usr/local/bin/tint-pg-entrypoint:ro
+    healthcheck: *pg-health
+
+  # Centinela (ADR 0035): cada SENTINEL_INTERVAL_S consulta ambos nodos; si el primario falla
+  # SENTINEL_FAIL_THRESHOLD chequeos seguidos y el standby estaba sincronizado, lo promueve con
+  # pg_promote(). Aísla (fencing) a un primario viejo que vuelva. /role/{nodo} lo lee pg-router.
+  pg-sentinel:
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    build: ./services/pg-sentinel
+    container_name: tint-pg-sentinel
+    networks:
+      - data
+    <<: *env-check
+    depends_on:
+      env-check:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tint}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-tint}
+      SENTINEL_NODES: postgres,postgres-replica
+      SENTINEL_INTERVAL_S: ${SENTINEL_INTERVAL_S:-1}
+      SENTINEL_FAIL_THRESHOLD: ${SENTINEL_FAIL_THRESHOLD:-3}
+      SENTINEL_PORT: "8090"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Router de la base (ADR 0035): HAProxy TCP; la única dirección que usan los servicios
+  # (DATABASE_URL → pg-router:5432). /healthz da 503 mientras no haya primario.
+  pg-router:
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    build: ./pg-router
+    container_name: tint-pg-router
+    networks:
+      - data
+    depends_on:
+      env-check:
+        condition: service_completed_successfully
+      pg-sentinel:
+        condition: service_healthy
+    # Solo desarrollo y en loopback: psql y el banco de R1 entran por aquí, como los servicios.
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8404/healthz"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 10s
+
+  # Crea o actualiza el rol `replicator` en el primario de turno (por pg-router) y termina.
+  # Idempotente: también sirve con un volumen ya inicializado y tras una conmutación.
+  postgres-init:
+    image: postgres:16-alpine
+    container_name: tint-postgres-init
+    restart: "no"
+    networks:
+      - data
+    depends_on:
+      env-check:
+        condition: service_completed_successfully
+      pg-router:
+        condition: service_healthy
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tint}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-tint}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        export PGPASSWORD="$$POSTGRES_PASSWORD"
+        psql -h pg-router -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -v ON_ERROR_STOP=1 -q \
+          -v pw="$$REPLICATION_PASSWORD" <<'SQL'
+        SELECT format('CREATE ROLE replicator WITH LOGIN REPLICATION PASSWORD %L', :'pw')
+          WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'replicator') \gexec
+        SELECT format('ALTER ROLE replicator WITH LOGIN REPLICATION PASSWORD %L', :'pw') \gexec
+        SQL
+        echo "rol replicator listo"
 
   redis:
     restart: unless-stopped
@@ -320,14 +459,14 @@ services:
     depends_on:
       env-check:
         condition: service_completed_successfully
-      postgres:
+      pg-router:
         condition: service_healthy
       redis:
         condition: service_healthy
       minio-init:
         condition: service_completed_successfully
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-tint}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tint}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-tint}:${POSTGRES_PASSWORD}@pg-router:5432/${POSTGRES_DB:-tint}
       REDIS_URL: redis://redis:6379
       S3_ENDPOINT_URL: http://minio:9000
       S3_ACCESS_KEY: ${MINIO_ROOT_USER:-tintadmin}
@@ -360,12 +499,12 @@ services:
     depends_on:
       env-check:
         condition: service_completed_successfully
-      postgres:
+      pg-router:
         condition: service_healthy
       redis:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-tint}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tint}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-tint}:${POSTGRES_PASSWORD}@pg-router:5432/${POSTGRES_DB:-tint}
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET}
       JWT_ISSUER: ${JWT_ISSUER:-tint-identity}
@@ -407,12 +546,12 @@ services:
     depends_on:
       env-check:
         condition: service_completed_successfully
-      postgres:
+      pg-router:
         condition: service_healthy
       redis:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-tint}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tint}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-tint}:${POSTGRES_PASSWORD}@pg-router:5432/${POSTGRES_DB:-tint}
       REDIS_URL: redis://redis:6379
       AUDIT_LOG_PORT: "8089"
       AUDIT_LOG_CONSUMER: audit-log-1
@@ -514,10 +653,10 @@ services:
     depends_on:
       env-check:
         condition: service_completed_successfully
-      postgres:
+      pg-router:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-tint}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tint}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-tint}:${POSTGRES_PASSWORD}@pg-router:5432/${POSTGRES_DB:-tint}
 
   identity-api:
     # ADR 0032: réplicas sin estado (todo vive en PostgreSQL y Redis); Caddy las reparte.
@@ -535,7 +674,7 @@ services:
     depends_on:
       env-check:
         condition: service_completed_successfully
-      postgres:
+      pg-router:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -556,7 +695,7 @@ services:
       ANALYTICS_URL: http://analytics:8084
       STREAM_CORE_URL: http://stream-core:8086
       INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-tint}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tint}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-tint}:${POSTGRES_PASSWORD}@pg-router:5432/${POSTGRES_DB:-tint}
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET}
       JWT_ISSUER: ${JWT_ISSUER:-tint-identity}
@@ -824,7 +963,8 @@ services:
 # Segmentación de red (Prototipo 3, escenario 3, ADR 0027): una red por capa.
 #   edge  → Presentación y Acceso (gateway, web, emulador de login local).
 #   app   → Servicios (APIs y núcleos).
-#   data  → Datos (PostgreSQL, Redis, MongoDB, MinIO). En producción es `internal: true`
+#   data  → Datos (PostgreSQL con su Hot Spare, pg-router y pg-sentinel, Redis, MongoDB, MinIO).
+#           En producción es `internal: true`
 #           (docker-compose.production.yml); aquí no, porque una red interna no admite los
 #           puertos de depuración que se publican en 127.0.0.1.
 #   media → MinIO y gateway: las URLs firmadas llegan al navegador sin pasar por `data`.
@@ -840,6 +980,7 @@ volumes:
   gateway-data:
   gateway-config:
   postgres-data:
+  postgres-replica-data:
   redis-data:
   minio-data:
   mongo-data:
