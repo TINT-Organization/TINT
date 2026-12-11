@@ -1,0 +1,3 @@
+# Dependencias de runtime (versiones exactas, la misma que analytics y audit-log).
+# Driver PostgreSQL: observar los nodos y ejecutar pg_promote() / ALTER SYSTEM.
+psycopg[binary]==3.2.13
