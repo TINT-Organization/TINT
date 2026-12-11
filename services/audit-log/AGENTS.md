@@ -65,7 +65,9 @@ Campos planos (texto):
 | Variable | Defecto | Notas |
 | :--- | :--- | :--- |
 | `DATABASE_URL` | — (**obligatoria**) | La misma base que identity-api y analytics. |
-| `REDIS_URL` | `redis://localhost:6379` | |
+| `REDIS_URL` | `redis://localhost:6379` | En modo Sentinel, la dirección del primario la dan los Sentinels. |
+| `REDIS_SENTINEL_ADDRS` | — (vacía) | Lista de Sentinels `host:puerto` separados por coma (R3, patrón Cluster). Con valor, el cliente descubre el primario por los Sentinels; vacía = una sola instancia. |
+| `REDIS_MASTER_NAME` | `mymaster` | Nombre del primario vigilado por los Sentinels. Obligatorio en modo Sentinel. |
 | `AUDIT_LOG_PORT` | `8089` | Solo `/healthz`, dentro de la red de Compose. |
 | `AUDIT_LOG_CONSUMER` | hostname | Nombre estable por réplica: al reiniciar recupera sus pendientes. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. |
