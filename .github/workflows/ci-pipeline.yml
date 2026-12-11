@@ -415,8 +415,10 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies
         run: pip install "psycopg[binary]==3.2.13"
+      # Sin .env previo, env_sync lo crea desde la plantilla y genera JWT/TURN/INTERNAL al azar
+      # (con `cp` antes quedarían vacíos y env-check fallaría).
       - name: Prepare .env
-        run: cp .env.example .env && python3 scripts/env_sync.py
+        run: python3 scripts/env_sync.py
       - name: Failover smoke (RTO ≤ 10 s, RPO = 0)
         run: python3 scripts/replication_smoke.py --max-rto-s 10
 
