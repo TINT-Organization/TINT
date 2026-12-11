@@ -2,11 +2,14 @@
 
 from pathlib import Path
 import importlib.util
+import sys
 import unittest
 
 ROOT = Path(__file__).parents[2]
 spec = importlib.util.spec_from_file_location("db_failover", ROOT / "bench" / "db_failover.py")
 bench = importlib.util.module_from_spec(spec)
+# En Python 3.11, @dataclass busca el módulo en sys.modules: hay que registrarlo antes de cargarlo.
+sys.modules["db_failover"] = bench
 spec.loader.exec_module(bench)
 
 
