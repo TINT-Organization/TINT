@@ -318,6 +318,8 @@ Disparador (`__main__.TriggerSettings`, aparte porque el núcleo no conoce Redis
 | Variable | Por defecto |
 | :-- | :-- |
 | `REDIS_URL` | `redis://localhost:6379` |
+| `REDIS_SENTINEL_ADDRS` | lista de Sentinels `host:puerto` separados por coma (R3, patrón Cluster); vacía = una sola instancia |
+| `REDIS_MASTER_NAME` | nombre del primario vigilado por los Sentinels (`mymaster`); obligatorio en modo Sentinel |
 | `MEDIA_WORKER_CONSUMER` | nombre del host (estable por réplica: al reiniciar recupera sus pendientes) |
 
 En `docker-compose.yml` el servicio `media-worker` (`tint-media-worker`) recibe `DATABASE_URL`, `REDIS_URL`, `S3_ENDPOINT_URL=http://minio:9000`, las credenciales de MinIO del `.env` raíz, `MINIO_BUCKET` y `MEDIA_WORKER_CONSUMER=media-worker-1`. No expone puertos: solo consume el stream. Arranca cuando PostgreSQL y Redis están sanos y `minio-init` creó el bucket.
