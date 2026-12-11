@@ -83,6 +83,16 @@ Medición local: una réplica de identity-api (`tsx`, sin gateway) contra `redis
 
 El p95 de unos 1000 ms de la rama corresponde a las peticiones que salieron antes de que el circuito se abriera, cortadas por el timeout de 1 s. En el caso `stop`, la recuperación tarda un poco más que en develop porque espera a la siguiente llamada de prueba (hasta 5 s en el peor caso). Ese es el precio de no martillar a un Redis que está arrancando.
 
+### Por la entrada real (2026-12-11, una corrida, preliminar)
+`bench/circuit_probe.mjs` mide ahora por defecto a través de nginx y Caddy (`--via gateway`). Pide `GET /api/v1/r4-probe`, una ruta de identity-api que no existe: Caddy la protege con `forward_auth` (que consulta la revocación en Redis) y, si deja pasar, identity-api responde 404 sin tocar Redis. Así la respuesta depende solo de la autenticación. Los tickets rotan entre 8 usuarios para no chocar con el límite por usuario. El modo `--via direct` repite la medición de arriba. Corrida: `make up` de esta rama (2 réplicas) en un portátil de 4 núcleos, una petición cada 50 ms, falla a los 5 s y recuperación a los 12 s.
+
+| Caso | Latencia durante la falla p50 / p95 | Respuestas durante la falla | 401 | Tras recuperar: p50 / primer paso |
+| :--- | :--- | :--- | :--- | :--- |
+| Redis colgado (`pause`) | 8022 / 8358 ms | 77 × 503 y 55 pasos tardíos | 0 | 1792 ms / 3,16 s |
+| Redis caído (`stop`) | 8027 / 8085 ms | 79 × 503 y 31 pasos tardíos | 0 | 2313 ms / 4,35 s |
+
+**Hallazgo.** No hay 401 ni tokens sin verificar: el escenario 4 de seguridad se mantiene. Pero el 503 rápido no llega al cliente. Las réplicas responden 503 en milisegundos con el circuito abierto, pero el upstream de identity-api en Caddy cuenta esos 503 como fallas de la réplica (`unhealthy_status 5xx`, `max_fails 3`). Como todas las réplicas comparten Redis, Caddy las saca a todas de rotación durante `fail_duration` (10 s). Mientras tanto, cada petición espera `lb_try_duration` (8 s) y recibe el 503 genérico de Caddy, sin `Retry-After`, incluso en las rutas que no usan Redis. Los registros de Caddy lo confirman: `Server: Caddy`, 93 bytes, el cuerpo de `handle_errors`. Con peticiones de una en una no ocurre (1 s o 15 ms por petición); aparece con tráfico concurrente. La corrección propuesta es sacar el 503 de `unhealthy_status` en el upstream de identity-api: su 503 significa que falta una dependencia compartida, no que la réplica esté caída. Una réplica que se apaga sigue detectándose por el error de conexión.
+
 Pruebas automatizadas: `tests/circuitBreaker.test.ts` (estados, prueba única en semiabierto, timeout, errores de negocio), `tests/revocation.test.ts` (Redis caído abre el circuito; `ReplyError` no lo abre), `tests/centralAuth.test.ts` (503, no 401, sin auditar), `tests/eventStart.live.test.ts` (5xx abre el circuito, 4xx no, las salas `watch` siguen funcionando con `stream` abierto), `tests/resilience.http.test.ts` y `tests/shutdown.test.ts` (petición en curso que termina, `ECONNREFUSED` a las nuevas, timeout que sale con 1, `/healthz` en `draining`).
 
 ## Alternativas consideradas
@@ -102,7 +112,7 @@ Pruebas automatizadas: `tests/circuitBreaker.test.ts` (estados, prueba única en
 
 **Negativas**
 - Mientras el circuito está abierto, hasta 5 s de peticiones fallan aunque Redis ya haya vuelto (se recupera con la siguiente llamada de prueba).
-- Con Redis caído, la salud pasiva de Caddy (`unhealthy_status 5xx`) puede sacar de rotación las réplicas por los 503 del `forward_auth`. El resultado para el cliente es el mismo (503 rápido), pero también afecta a las rutas que no usan Redis durante esos 10 s.
+- Con Redis caído, la salud pasiva de Caddy (`unhealthy_status 5xx`) saca de rotación todas las réplicas por los 503 del `forward_auth`. Medido por la entrada real: el cliente espera 8 s (`lb_try_duration`) y recibe el 503 de Caddy, también en las rutas que no usan Redis, durante hasta 10 s después de la falla (ver la verificación por la entrada real).
 
 **Riesgos**
 - El escenario R3 (Redis con Sentinel) cambia cómo se construye el cliente en `getRedisClient()`: debe conservar el envoltorio del circuito y el `commandTimeout`.
