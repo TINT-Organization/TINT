@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { isTokenRevoked } from '../modules/tokens/revocation.js';
+import { serviceUnavailable } from '../resilience/http.js';
 import { findByJti as findGuestSession, type GuestSession } from '../modules/guests/guestSessions.repo.js';
 import { requireAuthHost } from './auth.js';
 import { requireRoomOwner } from './requireRoomOwner.js';
@@ -83,7 +84,7 @@ export async function requireRoomGuest(req: Request, res: Response, next: NextFu
     }
   } catch (err) {
     logger.error('guestAuth: no se pudo comprobar la revocación', { error: (err as Error).message });
-    return res.status(503).json({ error: 'Service unavailable' });
+    return serviceUnavailable(res, err);
   }
   req.guest = payload;
   req.guestSession = session;

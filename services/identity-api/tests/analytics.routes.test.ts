@@ -45,6 +45,7 @@ import { listActiveByRoom } from '../src/modules/guests/guestSessions.repo.js';
 import { createRoomWithInvitation } from '../src/modules/rooms/rooms.create.js';
 import { findById, isOwner, softRemoveById } from '../src/modules/rooms/rooms.repo.js';
 import { findByCode } from '../src/modules/invitations/invitations.repo.js';
+import { resetBreakers } from '../src/resilience/breakers.js';
 
 const ROOM_ID = '3d97d007-29c0-4cec-bb61-cb37683c3256';
 const room = { id: ROOM_ID, hostId: 'host-1', title: 'Noche de cine', status: 'active', mediaId: null, mediaKey: null };
@@ -181,23 +182,29 @@ describe('eventos de analítica emitidos por las rutas', () => {
       it(`${name}: verify, crear, borrar y canjear responden igual`, async () => {
         const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
         arrange();
+        // Cada petición con el circuito de Redis cerrado: con XADD fallando siempre se abriría tras
+        // unos cuantos fallos (ADR 0038, cubierto en revocation.test.ts). Aquí solo importa la respuesta.
 
+        resetBreakers();
         const verify = await request(app).post('/api/v1/auth/verify').send({});
         expect(verify.status).toBe(200);
         expect(verify.body.isRegistered).toBe(true);
 
         vi.mocked(createRoomWithInvitation).mockResolvedValueOnce({ room, invitation } as any);
+        resetBreakers();
         const created = await request(app).post('/api/v1/rooms').send({ title: 'Noche de cine' });
         expect(created.status).toBe(200);
         expect(created.body.invitation.code).toBe('abc123def456');
 
         vi.mocked(softRemoveById).mockResolvedValueOnce(deletedRoom as any);
+        resetBreakers();
         const removed = await request(app).delete(`/api/v1/rooms/${ROOM_ID}`);
         expect(removed.status).toBe(200);
         expect(removed.body.success).toBe(true);
 
         vi.mocked(findById).mockResolvedValueOnce(room as any);
         vi.mocked(findByCode).mockResolvedValueOnce({ ...invitation } as any);
+        resetBreakers();
         const claimed = await request(app).post('/api/v1/invitations/claim').send({ code: 'abc123def456', nick: 'Ana' });
         expect(claimed.status).toBe(200);
         expect(typeof claimed.body.token).toBe('string');

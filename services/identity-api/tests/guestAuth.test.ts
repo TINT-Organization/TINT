@@ -19,6 +19,7 @@ function mockRes() {
   const res: any = {};
   res.status = vi.fn().mockReturnValue(res);
   res.json = vi.fn().mockReturnValue(res);
+  res.set = vi.fn().mockReturnValue(res);
   return res;
 }
 
@@ -188,6 +189,7 @@ describe('requireRoomGuest', () => {
     const { token } = issueGuestToken('room-1', 'Ana');
     const { res, next } = await run(token);
     expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.set).toHaveBeenCalledWith('Retry-After', '1');
     expect(next).not.toHaveBeenCalled();
   });
 });

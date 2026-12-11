@@ -4,8 +4,7 @@ import { create as createInvitation } from '../invitations/invitations.repo.js';
 import { publishAnalyticsEvent } from '../analytics/analytics.events.js';
 import { create as createRoom, softRemoveById } from '../rooms/rooms.repo.js';
 import { getRedisClient } from '../tokens/revocation.js';
-
-const SERVICE_TIMEOUT_MS = 5000;
+import { DependencyClientError, getBreaker } from '../../resilience/breakers.js';
 /** Mismo TTL que `room:{id}:stream:enabled` (stream-core): 24 h. */
 export const ROOM_KIND_TTL_SECONDS = 24 * 60 * 60;
 
@@ -25,22 +24,29 @@ async function request(
   options: RequestInit,
 ): Promise<ServiceResponse | null> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), SERVICE_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), env.SERVICE_CALL_TIMEOUT_MS);
   try {
-    const response = await fetch(`${baseUrl.replace(/\/$/, '')}${path}`, {
-      ...options,
-      signal: controller.signal,
-      headers: { 'content-type': 'application/json', ...(options.headers ?? {}) },
+    // Cortacircuitos por servicio (ADR 0038): con sync-core caído, crear salas falla al instante
+    // en vez de esperar el timeout en cada intento. Un 4xx es de negocio y no abre el circuito.
+    return await getBreaker(service).exec(async () => {
+      const response = await fetch(`${baseUrl.replace(/\/$/, '')}${path}`, {
+        ...options,
+        signal: controller.signal,
+        headers: { 'content-type': 'application/json', ...(options.headers ?? {}) },
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) {
+        const message = `${service} respondió ${response.status}`;
+        throw response.status < 500 ? new DependencyClientError(message) : new Error(message);
+      }
+      return body as ServiceResponse | null;
     });
-    const body = await response.json().catch(() => null);
-    if (!response.ok) {
-      throw new Error(`${service} respondió ${response.status}`);
-    }
-    return body;
   } catch (error) {
     throw new EventStartError(service, error);
   } finally {
     clearTimeout(timeout);
+    // Si el cortacircuitos respondió antes (timeout propio), se corta también la petición en vuelo.
+    controller.abort();
   }
 }
 
