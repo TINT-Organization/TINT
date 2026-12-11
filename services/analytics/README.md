@@ -326,7 +326,9 @@ Tipos que llegan hoy, por productor: identity-api (`user_login`, `room_created`,
 | `JWT_SECRET` | — (**obligatoria**) | **Contrato**: el mismo de identity-api. No arranca si, recortado, está vacío, mide menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas); el log dice el motivo, nunca el valor |
 | `JWT_ISSUER` / `JWT_AUDIENCE` | `tint-identity` / `tint:analytics` | **Contrato**: `JWT_ISSUER` igual que en identity-api; `JWT_AUDIENCE` es la audiencia propia de analytics ([ADR 0030](../../docs/adr/0030-tickets-por-servicio-minimo-privilegio.md)); se recorta y, si está definida pero vacía, no arranca |
 | `JWT_LEGACY_AUDIENCE` | — (vacía) | Audiencia legada (`tint:room`) aceptada solo durante la transición del ADR 0030; se recorta y vacía (o solo espacios) = desactivada (falla cerrado) |
-| `REDIS_URL` | `redis://localhost:6379` | |
+| `REDIS_URL` | `redis://localhost:6379` | En modo Sentinel, la dirección del primario la dan los Sentinels |
+| `REDIS_SENTINEL_ADDRS` | — (vacía) | Lista de Sentinels `host:puerto` separados por coma (R3, patrón Cluster); vacía = una sola instancia |
+| `REDIS_MASTER_NAME` | `mymaster` | Nombre del primario vigilado por los Sentinels; obligatorio en modo Sentinel |
 | `ANALYTICS_PORT` | `8084` | Entero de 1 a 65535 |
 | `ANALYTICS_ALLOWED_ORIGINS` | `http://localhost:5173` | Lista separada por comas, con esquema |
 | `ANALYTICS_CONSUMER` | nombre del host | Estable por réplica para recuperar sus pendientes |
