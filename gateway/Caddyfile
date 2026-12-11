@@ -36,7 +36,11 @@
     lb_try_interval 250ms
     fail_duration 10s
     max_fails 3
-    unhealthy_status 5xx
+    # Sin 503 (ADR 0038): identity-api lo responde, con Retry-After, cuando falta una dependencia que
+    # comparten todas las réplicas (Redis, MinIO). Contarlo como falla las sacaba a todas de rotación
+    # y el cliente esperaba lb_try_duration por el 503 de Caddy. Una réplica que se apaga se detecta
+    # igual: rechaza la conexión.
+    unhealthy_status 500 502 504
     transport http {
         dial_timeout 5s
         response_header_timeout 5s

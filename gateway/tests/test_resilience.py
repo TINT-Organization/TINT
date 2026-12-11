@@ -103,7 +103,15 @@ class CaddyLoadBalancingTests(unittest.TestCase):
         # la réplica que falla y lb_try_duration reintenta en otra (la salud activa la da Compose).
         self.assertRegex(self.snippet, r"fail_duration \d+s")
         self.assertRegex(self.snippet, r"max_fails \d+")
-        self.assertIn("unhealthy_status 5xx", self.snippet)
+        self.assertRegex(self.snippet, r"unhealthy_status 500 502 504\n")
+
+    def test_identity_upstream_does_not_eject_replicas_for_a_shared_dependency(self):
+        # ADR 0038: el 503 de identity-api (con Retry-After) significa que falta una dependencia que
+        # comparten todas las réplicas (Redis, MinIO). Contarlo como falla de la réplica sacaba de
+        # rotación a todas, y el cliente esperaba lb_try_duration (8 s) por el 503 genérico de Caddy.
+        status = re.search(r"unhealthy_status ([^\n]*)", self.snippet).group(1).split()
+        self.assertNotIn("503", status)
+        self.assertNotIn("5xx", status)
 
     def test_forward_auth_and_identity_routes_use_the_balanced_upstream(self):
         forward_auth = self.caddyfile[self.caddyfile.index("forward_auth @protected"):]
