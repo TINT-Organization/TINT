@@ -32,10 +32,22 @@ var exampleSecretMarkers = []string{"change-in-prod", "change-me", "changeme"}
 // 127.0.0.1: el navegador envía el Origin tal como se escribió la URL.
 const defaultOrigins = "localhost:5173,127.0.0.1:5173"
 
+// defaultMasterName es el nombre del primario que los Sentinels vigilan
+// (R3, patrón Cluster). Coincide con el que se declara en la configuración
+// de los Sentinels del docker-compose.
+const defaultMasterName = "mymaster"
+
 // Config agrupa la configuración del servicio.
 type Config struct {
-	Addr              string
-	RedisURL          string
+	Addr     string
+	RedisURL string
+	// RedisSentinelAddrs activa el modo Sentinel (R3): si tiene direcciones,
+	// el cliente descubre el primario preguntando a estos Sentinels en lugar
+	// de conectarse a RedisURL. Vacía = una sola instancia (comportamiento
+	// previo).
+	RedisSentinelAddrs []string
+	// RedisMasterName es el nombre del primario vigilado por los Sentinels.
+	RedisMasterName   string
 	JWTSecret         string // compartido con identity-api (tokens HS256)
 	JWTIssuer         string
 	JWTAudience       string
@@ -56,15 +68,17 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		}
 	}
 	c := Config{
-		Addr:              or(getenv("SYNC_CORE_ADDR"), ":8080"),
-		RedisURL:          or(getenv("REDIS_URL"), "redis://localhost:6379"),
-		JWTSecret:         getenv("JWT_SECRET"),
-		JWTIssuer:         or(getenv("JWT_ISSUER"), "tint-identity"),
-		JWTAudience:       audience,
-		JWTLegacyAudience: strings.TrimSpace(getenv("JWT_LEGACY_AUDIENCE")),
-		AllowedOrigins:    splitList(or(getenv("ALLOWED_ORIGINS"), defaultOrigins)),
-		RoomTTL:           12 * time.Hour,
-		HandoffAfter:      5 * time.Minute,
+		Addr:               or(getenv("SYNC_CORE_ADDR"), ":8080"),
+		RedisURL:           or(getenv("REDIS_URL"), "redis://localhost:6379"),
+		RedisSentinelAddrs: splitList(getenv("REDIS_SENTINEL_ADDRS")),
+		RedisMasterName:    or(getenv("REDIS_MASTER_NAME"), defaultMasterName),
+		JWTSecret:          getenv("JWT_SECRET"),
+		JWTIssuer:          or(getenv("JWT_ISSUER"), "tint-identity"),
+		JWTAudience:        audience,
+		JWTLegacyAudience:  strings.TrimSpace(getenv("JWT_LEGACY_AUDIENCE")),
+		AllowedOrigins:     splitList(or(getenv("ALLOWED_ORIGINS"), defaultOrigins)),
+		RoomTTL:            12 * time.Hour,
+		HandoffAfter:       5 * time.Minute,
 	}
 	if err := checkSecret(c.JWTSecret); err != nil {
 		return Config{}, err

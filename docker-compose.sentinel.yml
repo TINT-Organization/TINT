@@ -1,0 +1,136 @@
+# Topología de alta disponibilidad de Redis para R3 (Confiabilidad, escenario 3, patrón Cluster).
+#
+# Se aplica como overlay sobre docker-compose.yml y es OPT-IN: un `docker compose up -d` normal
+# sigue levantando una sola instancia de `redis` sin cambio de contrato (ADR 0037). Para la
+# conmutación por error se levanta así:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.sentinel.yml up -d
+#
+# Qué añade:
+#   - `redis-replica`: réplica de solo lectura del primario `redis`.
+#   - `redis-sentinel-1/2/3`: tres Sentinels que vigilan el primario `mymaster` (quórum 2) y
+#     promueven la réplica si el primario cae.
+# Y conecta en modo Sentinel a los servicios cuyo cliente ya lo soporta (REDIS_SENTINEL_ADDRS +
+# REDIS_MASTER_NAME): sync-core, identity-api, audit-log, analytics y media-worker. social-core,
+# voice-core y stream-core aún no descubren el primario por Sentinel (pendiente, ADR 0037): siguen
+# conectados directo a `redis`, así que no conmutan. La métrica R3 se mide por sync-core.
+#
+# Todo vive en la red interna `data` (ADR 0027); ningún contenedor nuevo publica puertos.
+
+x-sentinel-env: &sentinel-env
+  REDIS_SENTINEL_ADDRS: redis-sentinel-1:26379,redis-sentinel-2:26379,redis-sentinel-3:26379
+  REDIS_MASTER_NAME: mymaster
+
+services:
+  # El primario conserva su configuración. La réplica y los Sentinels rastrean el primario por la IP
+  # del contenedor en la red `data`, no por hostname: cuando el primario desaparece, re-resolver su
+  # nombre fallaría y bloquearía al Sentinel (entra en modo TILT y no conmuta). Las IPs de contenedor
+  # son alcanzables dentro de `data`, así que el cliente llega al primario promovido igual.
+  redis: {}
+
+  redis-replica:
+    image: redis:7-alpine
+    container_name: tint-redis-replica
+    networks:
+      - data
+    depends_on:
+      env-check:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --replicaof
+      - redis
+      - "6379"
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-sentinel-1: &sentinel
+    image: redis:7-alpine
+    container_name: tint-redis-sentinel-1
+    networks:
+      - data
+    depends_on:
+      env-check:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      redis-replica:
+        condition: service_healthy
+    # Sentinel reescribe su propio fichero, así que se genera en /tmp (escribible) al arrancar.
+    # Monitorea el primario por IP (se resuelve `redis` una sola vez al arrancar); down-after 5 s y
+    # failover-timeout 10 s para una conmutación rápida en el banco de R3.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        master_ip=$$(getent hosts redis | awk '{print $$1; exit}')
+        cat > /tmp/sentinel.conf <<EOF
+        port 26379
+        sentinel monitor mymaster $$master_ip 6379 2
+        sentinel down-after-milliseconds mymaster 5000
+        sentinel failover-timeout mymaster 10000
+        sentinel parallel-syncs mymaster 1
+        EOF
+        exec redis-sentinel /tmp/sentinel.conf
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "26379", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-sentinel-2:
+    <<: *sentinel
+    container_name: tint-redis-sentinel-2
+
+  redis-sentinel-3:
+    <<: *sentinel
+    container_name: tint-redis-sentinel-3
+
+  # --- Consumidores de Redis con cliente Sentinel (R3). Conmutan con el primario. ---
+
+  sync-core:
+    environment: *sentinel-env
+    depends_on:
+      redis-sentinel-1:
+        condition: service_healthy
+
+  identity-api:
+    environment: *sentinel-env
+    depends_on:
+      redis-sentinel-1:
+        condition: service_healthy
+
+  audit-log:
+    environment: *sentinel-env
+    depends_on:
+      redis-sentinel-1:
+        condition: service_healthy
+
+  analytics:
+    environment: *sentinel-env
+    depends_on:
+      redis-sentinel-1:
+        condition: service_healthy
+
+  media-worker:
+    environment: *sentinel-env
+    depends_on:
+      redis-sentinel-1:
+        condition: service_healthy

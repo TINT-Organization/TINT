@@ -18,7 +18,7 @@ from collections.abc import Mapping
 import psycopg
 import redis
 
-from audit_log.config import ConfigError, Settings
+from audit_log.config import ConfigError, Settings, build_redis
 from audit_log.consumer import StreamConsumer
 from audit_log.db import AuditStore, apply_migrations
 from audit_log.event import STREAM_KEY
@@ -72,7 +72,9 @@ def main(
 
     store = AuditStore(connect_db)
     consumer = consumer_factory(
-        redis_factory(settings.redis_url, decode_responses=True), store, settings.consumer
+        build_redis(settings, factory=redis_factory, decode_responses=True),
+        store,
+        settings.consumer,
     )
     server = server_factory("0.0.0.0", settings.port)
     worker = threading.Thread(target=consumer.run, args=(stop,), name="consumer")

@@ -319,6 +319,8 @@ Disparador (`__main__.TriggerSettings`, aparte porque el núcleo no conoce Redis
 | Variable | Por defecto |
 | :-- | :-- |
 | `REDIS_URL` | `redis://localhost:6379` |
+| `REDIS_SENTINEL_ADDRS` | lista de Sentinels `host:puerto` separados por coma (R3, patrón Cluster); vacía = una sola instancia |
+| `REDIS_MASTER_NAME` | nombre del primario vigilado por los Sentinels (`mymaster`); obligatorio en modo Sentinel |
 | `MEDIA_WORKER_CONSUMER` | nombre del host (estable por réplica: al reiniciar recupera sus pendientes) |
 | `MEDIA_WORKER_COUNT` | `1` (eventos por `XREADGROUP`; entero ≥ 1, si no, el proceso sale con 2) |
 

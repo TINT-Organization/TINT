@@ -7,6 +7,40 @@ import { logger } from '../../logging.js';
 /** Subconjunto de ioredis que usa identity-api (permite inyectar un fake en pruebas). */
 export type RedisLike = Pick<Redis, 'exists' | 'set' | 'publish' | 'xadd'>;
 
+/** Opciones de construcción del cliente Redis; en modo Sentinel se descubre el primario. */
+export interface RedisClientConfig {
+  url: string;
+  sentinels?: string[];
+  masterName?: string;
+  /** Tope de cada comando (R4, ADR 0038): libera el comando aunque Redis esté colgado. */
+  commandTimeoutMs?: number;
+}
+
+/** Divide "host:puerto" en el par que espera ioredis para cada Sentinel. */
+function parseSentinel(addr: string): { host: string; port: number } {
+  const i = addr.lastIndexOf(':');
+  if (i < 0) return { host: addr, port: 26379 };
+  return { host: addr.slice(0, i), port: Number(addr.slice(i + 1)) || 26379 };
+}
+
+/**
+ * Construye el cliente ioredis. Con una lista de Sentinels devuelve un cliente de
+ * conmutación por error que descubre el primario por nombre (R3, patrón Cluster);
+ * sin ella, uno de una sola instancia desde la URL. Siempre perezoso: no abre la
+ * conexión hasta el primer comando.
+ */
+export function buildRedisClient(cfg: RedisClientConfig): Redis {
+  const common = { lazyConnect: true, maxRetriesPerRequest: 2, commandTimeout: cfg.commandTimeoutMs };
+  if (cfg.sentinels && cfg.sentinels.length > 0) {
+    return new Redis({
+      ...common,
+      sentinels: cfg.sentinels.map(parseSentinel),
+      name: cfg.masterName,
+    });
+  }
+  return new Redis(cfg.url, common);
+}
+
 const GUARDED_COMMANDS = ['exists', 'set', 'publish', 'xadd'] as const;
 const REDIS_ERROR_LOG_INTERVAL_MS = 10_000;
 
@@ -30,12 +64,16 @@ function guard(client: RedisLike): RedisLike {
 
 export function getRedisClient(): RedisLike {
   if (!raw) {
-    // lazyConnect: no abre la conexión hasta el primer comando. commandTimeout libera el comando
-    // en ioredis aunque el cortacircuitos ya haya respondido (Redis pausado: no hay error de red).
-    const redis = new Redis(env.REDIS_URL, {
-      lazyConnect: true,
-      maxRetriesPerRequest: 2,
-      commandTimeout: env.REDIS_CALL_TIMEOUT_MS,
+    // Una instancia o Sentinel (R3), siempre perezoso. commandTimeout libera el comando en ioredis
+    // aunque el cortacircuitos ya haya respondido (Redis pausado: no hay error de red).
+    const sentinels = env.REDIS_SENTINEL_ADDRS
+      ? env.REDIS_SENTINEL_ADDRS.split(',').map((s) => s.trim()).filter(Boolean)
+      : undefined;
+    const redis = buildRedisClient({
+      url: env.REDIS_URL,
+      sentinels,
+      masterName: env.REDIS_MASTER_NAME,
+      commandTimeoutMs: env.REDIS_CALL_TIMEOUT_MS,
     });
     // Sin oyente, ioredis escribe "Unhandled error event" en cada reintento de conexión. Un warn
     // estructurado cada REDIS_ERROR_LOG_INTERVAL_MS como mucho: el circuito ya registra la caída.

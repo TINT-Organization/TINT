@@ -6,6 +6,7 @@ import {
   revokedKey,
   markTokenRevoked,
   publishRevoked,
+  buildRedisClient,
   closeRedisClient,
 } from '../src/modules/tokens/revocation.js';
 import { ReplyError } from 'ioredis';
@@ -93,5 +94,47 @@ describe('tokens/revocation', () => {
       await expect(getRedisClient().xadd('s', '*', 'k', 'v')).rejects.toThrow('OOM');
     }
     await expect(isTokenRevoked('j1')).resolves.toBe(false);
+  });
+});
+
+describe('buildRedisClient (R3, patrón Cluster)', () => {
+  it('sin Sentinels construye un cliente de una sola instancia desde la URL, perezoso', () => {
+    const client = buildRedisClient({ url: 'redis://h:6380/2' });
+    expect((client as any).status).toBe('wait');
+    expect(client.options.sentinels).toBeFalsy();
+    expect(client.options.host).toBe('h');
+    expect(client.options.port).toBe(6380);
+    expect(client.options.db).toBe(2);
+    client.disconnect();
+  });
+
+  it('aplica commandTimeout en los dos modos (el cortacircuitos de R4 depende de él, ADR 0038)', () => {
+    const single = buildRedisClient({ url: 'redis://h:6379', commandTimeoutMs: 1000 });
+    const failover = buildRedisClient({
+      url: 'redis://ignored:6379',
+      sentinels: ['sentinel-1:26379'],
+      masterName: 'tint-primary',
+      commandTimeoutMs: 1000,
+    });
+    expect(single.options.commandTimeout).toBe(1000);
+    expect(failover.options.commandTimeout).toBe(1000);
+    single.disconnect();
+    failover.disconnect();
+  });
+
+  it('con Sentinels construye un cliente en modo conmutación, perezoso, que pregunta por nombre', () => {
+    const client = buildRedisClient({
+      url: 'redis://ignored:6379',
+      sentinels: ['sentinel-1:26379', 'sentinel-2:26379', 'sentinel-3:26379'],
+      masterName: 'tint-primary',
+    });
+    expect((client as any).status).toBe('wait');
+    expect(client.options.name).toBe('tint-primary');
+    expect(client.options.sentinels).toEqual([
+      { host: 'sentinel-1', port: 26379 },
+      { host: 'sentinel-2', port: 26379 },
+      { host: 'sentinel-3', port: 26379 },
+    ]);
+    client.disconnect();
   });
 });

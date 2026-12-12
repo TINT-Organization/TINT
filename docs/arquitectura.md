@@ -199,6 +199,7 @@ flowchart LR
 | Mensajería asíncrona y fan-out | Redis Pub/Sub distribuye estado en tiempo real; Redis Streams desacopla `media:uploads` y `analytics:events` con grupos y acuses | Pub/Sub reduce la latencia de réplicas y Streams aporta persistencia temporal, reintentos y `XACK` para trabajos que no deben bloquear los caminos interactivos ([ADR 0003](adr/0003-redis-pubsub-para-fanout-entre-replicas.md), [ADR 0009](adr/0009-procesamiento-asincrono-con-redis-streams.md)). |
 | Separación de almacenes por responsabilidad | PostgreSQL conserva datos relacionales, Redis estado efímero y coordinación, MinIO objetos multimedia y MongoDB metadatos de chat | Cada almacén se usa según sus propiedades y el ownership queda delimitado por servicio; los contenidos y responsabilidades están enumerados en [§6](#6-almacenes-de-datos). |
 | WebSocket persistente para tiempo real | Canales Sync, Social y Voz mantienen conexiones bidireccionales, mientras WebRTC transporta el audio entre navegadores | Evita sondeos para eventos interactivos y permite cierres terminales con códigos de dominio (`4001`, `4003`, `4008`, `4010`) cuando el estado debe llegar al cliente ([ADR 0014](adr/0014-upgrade-y-cierre-4xxx-para-estados-terminales.md)). |
+| Disponibilidad: redundancia activa y conmutación por error del estado compartido (patrón Cluster) | Redis en alta disponibilidad con Sentinel: una réplica y 3 Sentinels (quórum 2) promueven la réplica si cae el primario; el cliente de sync-core, identity-api, audit-log, analytics y media-worker descubre el primario por los Sentinels (overlay opt-in) | Tolera la caída del almacén de estado caliente (Reloj Maestro, presencia, revocación, streams). Táctica *Recover from faults* (active redundancy + failover). Medido en el escenario 3 ([ADR 0037](adr/0037-alta-disponibilidad-de-redis-con-sentinel.md), [§4.4](#44-reliability--escenario-3-conmutación-por-error-de-redis)). |
 
 Estos estilos se combinan: el gateway y REST resuelven la entrada y las operaciones síncronas; los WebSocket y Redis cubren coordinación en tiempo real; y los Streams aíslan procesamiento que puede ser eventual. La vista distingue el **tipo de conector** de la **capa del componente**, para que un enlace HTTP no se confunda con un bus asíncrono o un almacén.
 
@@ -343,6 +344,36 @@ flowchart LR
     SYN -. "PLAY, PAUSE, SEEK, RATE, LOAD, REVOKED" .-> HUB
     HUB --> EM -. "XADD chat_message, presence, reaction, trivia_answer" .-> EV
 ```
+
+### 4.4 Reliability · Escenario 3: conmutación por error de Redis
+
+Redis es el almacén de estado caliente de TINT (Reloj Maestro del Canal Sync, Pub/Sub entre réplicas, presencia, revocación de tokens, streams de analítica y auditoría); una sola instancia es un punto único de fallo. El escenario 3 aplica **redundancia activa con conmutación por error** mediante **Redis Sentinel** (patrón Cluster, [ADR 0037](adr/0037-alta-disponibilidad-de-redis-con-sentinel.md)).
+
+```mermaid
+flowchart LR
+    subgraph data["red data"]
+        P[("redis (primario)")]
+        R[("redis-replica")]
+        S1["sentinel-1"]
+        S2["sentinel-2"]
+        S3["sentinel-3"]
+        P -. "replica" .-> R
+        S1 & S2 & S3 -. "vigilan por IP, quórum 2" .-> P
+    end
+    SC["sync-core · identity-api · audit-log · analytics · media-worker"] -. "descubren el primario" .-> S1
+    SC --> P
+```
+
+Overlay opt-in (`docker-compose.sentinel.yml`): el arranque por defecto sigue en una sola instancia, sin cambio de contrato. Los Sentinels vigilan por IP (por hostname entrarían en TILT al no poder re-resolver `redis` tras el kill). voice-core y stream-core (C++, hiredis crudo) siguen directo a `redis` y no conmutan, diferido con motivo.
+
+**Medida antes/después (infra real, misma máquina, 3 corridas, [ADR 0037](adr/0037-alta-disponibilidad-de-redis-con-sentinel.md#verificación-infra-real-misma-máquina-2026-12-12)):**
+
+| | Antes (instancia única) | Después (Sentinel + cliente afinado) |
+| :--- | :--- | :--- |
+| Caída del primario de Redis | Todas las salas pierden sincronía; los handshakes fallan hasta reponer el contenedor a mano | Sentinel promueve la réplica en ~7 s; las 50 salas reconectan y siguen sincronizadas (50/50) |
+| Hueco de servicio tras la caída | Indefinido (hasta intervención manual) | ~2 s |
+
+El hueco con el `FailoverClient` por defecto era de ~63 s (el cliente seguía esperando el timeout de los comandos contra el primario caído en cada reconexión); afinando `FailoverOptions` en modo Sentinel (DialTimeout 500 ms, reintentos acotados) baja a ~2 s, el tiempo en que go-redis procesa `+switch-master`. Reemplaza la marca de "conmutación no medida" de la línea base de P4.
 
 ## 5. Contratos compartidos entre dominios
 

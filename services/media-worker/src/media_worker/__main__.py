@@ -20,6 +20,7 @@ from dataclasses import dataclass
 import boto3
 import psycopg
 import redis
+from redis.sentinel import Sentinel
 
 from media_worker.config import ConfigError, Settings
 from media_worker.consumer import DEFAULT_COUNT, StreamConsumer
@@ -39,18 +40,57 @@ class TriggerSettings:
 
     redis_url: str = "redis://localhost:6379"
     consumer: str = ""
+    # Modo Sentinel (R3, patrón Cluster): lista host:puerto; vacía = una sola instancia.
+    redis_sentinel_addrs: tuple[str, ...] = ()
+    redis_master_name: str = "mymaster"
     # Eventos por `XREADGROUP`; 1 para que las réplicas compitan por cada vídeo (ADR 0034).
     count: int = DEFAULT_COUNT
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> TriggerSettings:
+        sentinels = tuple(
+            part.strip() for part in env.get("REDIS_SENTINEL_ADDRS", "").split(",") if part.strip()
+        )
+        master = env.get("REDIS_MASTER_NAME", "mymaster").strip() or "mymaster"
+        if sentinels and not env.get("REDIS_MASTER_NAME", "mymaster").strip():
+            # En modo Sentinel el nombre del primario es obligatorio (falla cerrado).
+            raise ConfigError("REDIS_MASTER_NAME es obligatorio en modo Sentinel")
         return cls(
             redis_url=env.get("REDIS_URL") or "redis://localhost:6379",
             # Sin nombre fijo se usa el hostname del contenedor: estable mientras no se recree,
             # así un reinicio recupera sus propios pendientes.
             consumer=env.get("MEDIA_WORKER_CONSUMER") or socket.gethostname(),
+            redis_sentinel_addrs=sentinels,
+            redis_master_name=master,
             count=_positive_int(env, "MEDIA_WORKER_COUNT", DEFAULT_COUNT),
         )
+
+
+def _parse_sentinel(addr: str) -> tuple[str, int]:
+    """Separa "host:puerto" en el par que espera redis.sentinel (26379 por defecto)."""
+    host, _, port = addr.rpartition(":")
+    if not host:
+        return addr, 26379
+    try:
+        return host, int(port)
+    except ValueError:
+        return host, 26379
+
+
+def build_redis(
+    trigger: TriggerSettings, *, factory=redis.Redis.from_url, sentinel_class=None, **opts
+):
+    """Construye el cliente Redis.
+
+    Con Sentinels configurados devuelve el primario descubierto por nombre (R3,
+    patrón Cluster), que conmuta solo si el primario cae; sin ellos, el cliente
+    de una sola instancia desde REDIS_URL.
+    """
+    if trigger.redis_sentinel_addrs:
+        cls = sentinel_class or Sentinel
+        sentinel = cls([_parse_sentinel(a) for a in trigger.redis_sentinel_addrs])
+        return sentinel.master_for(trigger.redis_master_name, **opts)
+    return factory(trigger.redis_url, **opts)
 
 
 def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -82,7 +122,7 @@ def build_consumer(
         aws_access_key_id=settings.s3_access_key,
         aws_secret_access_key=settings.s3_secret_key,
     )
-    client = redis_factory(trigger.redis_url, decode_responses=True)
+    client = build_redis(trigger, factory=redis_factory, decode_responses=True)
     repo = VideoRepository(connect(settings.database_url, autocommit=True))
     publish = redis_publisher(client)
     handler = functools.partial(
