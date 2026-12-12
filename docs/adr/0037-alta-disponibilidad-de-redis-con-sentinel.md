@@ -36,7 +36,18 @@ Prueba de falla en vivo bajo carga del Canal Sync (`bench/k6/sync_failover.js` +
 | 3 | 50/50 | 64 |
 | **Mediana (mín–máx)** | **50/50** | **63 (63–64)** |
 
-**Lectura:** las salas sobreviven a la conmutación (las 50 reconectan y siguen sincronizadas), pero hay un hueco de ~63 s en el que sync-core no completa el handshake de las reconexiones: la comprobación `EXISTS room:{id}:closed` del handshake da `context deadline exceeded` (`duration_ms: 2000`, el `ioTimeout`), 835 veces en una ventana de 60 s. **Causa confirmada:** el `FailoverClient` de go-redis v9.7.0 sigue dirigiendo los comandos al primario caído hasta que refresca su vista del primario, pese a que Sentinel ya promovió en ~7 s. Es un hallazgo real, no un artefacto de la medición (era la duda abierta del handoff de R3).
+**Lectura:** las salas sobreviven a la conmutación (las 50 reconectan y siguen sincronizadas), pero con el `FailoverClient` por defecto había un hueco de ~63 s en el que sync-core no completaba el handshake de las reconexiones: la comprobación `EXISTS room:{id}:closed` del handshake daba `context deadline exceeded` (`duration_ms: 2000`, el `ioTimeout`), 835 veces en una ventana de 60 s. go-redis aprende el nuevo primario por `+switch-master` razonablemente rápido, pero con DialTimeout 5 s y sin reintentos útiles cada comando contra una conexión muerta del pool esperaba el timeout, y bajo 50 reconexiones en bucle se acumulaba.
+
+**Corrección aplicada** (commit `perf(sync-core)`, con su gate de Go): afinar `FailoverOptions` solo en modo Sentinel —`DialTimeout 500 ms`, `MaxRetries 3`, backoff 20–200 ms—. Cada intento fallido se resuelve rápido y se reintenta contra el primario nuevo; no afecta la operación normal (fuera de un fallo de conexión no hay redial ni reintento en el camino caliente). **Efecto medido (3 corridas):**
+
+| | Antes (FailoverClient por defecto) | Después (afinado) |
+| :--- | :--- | :--- |
+| Hueco de servicio | 63 s (63–64) | ~2 s |
+| `context deadline exceeded` | 589 (ventana 28–60 s) | 2 (ventana ~2 s) |
+| HEARTBEAT | con hueco | sin interrupción (4500/4500) |
+| Salas vivas al final | 50/50 | 50/50 |
+
+El residual de ~2 s es el tiempo en que go-redis procesa `+switch-master`.
 
 ## Alternativas consideradas
 | Alternativa | Por qué no |
@@ -54,7 +65,7 @@ Prueba de falla en vivo bajo carga del Canal Sync (`bench/k6/sync_failover.js` +
 - La prueba de falla queda automatizada y repetible (`bench/`), con lógica pura cubierta por pruebas.
 
 **Negativas / pendiente**
-- **Hueco de ~63 s en las reconexiones** por el `FailoverClient` de go-redis usando el primario caído. **Siguiente paso (commit aparte del dominio sync-core, con su gate y medición antes/después con benchstat):** ajustar `FailoverOptions` (p. ej. escuchar `+switch-master`, revisar `MaxRetries`/`DialTimeout`). No se toca el camino caliente sin medir antes/después.
+- **Residual de ~2 s** mientras go-redis procesa `+switch-master`: unos pocos comandos aún dan timeout. Aceptable frente a los ~63 s originales.
 - **C++ diferido con motivo:** voice-core y stream-core usan hiredis crudo sin descubrimiento por Sentinel; en el overlay siguen directo a `redis` y no conmutan. La métrica de R3 se mide por sync-core (Go), así que no bloquea.
 - Tres Sentinels y una réplica más de consumo de memoria cuando el overlay está activo.
 

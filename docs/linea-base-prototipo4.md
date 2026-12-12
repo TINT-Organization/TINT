@@ -60,7 +60,7 @@ Niveles 1, 50, 200, 500, 1000 y 2000 VUs, meseta de 30 s, 3 corridas por endpoin
 - **Una sola máquina.** El portátil llegó al 100 % de CPU en los niveles altos (posible límite del generador). Los 5xx de `sync-ticket` y la degradación de `caddy` y `ssr` a 2000 VUs pueden ser del generador y no del sistema.
 - **No es comparable con la línea base del P3 en el servidor.** El p95 de `ws_connecting` (285 ms) no se puede contrastar con los 135 ms de [evidencia-linea-base.md](evidencia-linea-base.md) (AC6 de ADR 0030): aquellos se midieron en un servidor de 12 CPU con el generador en otro equipo por LAN y sin nginx delante. Esta tabla es la nueva referencia **en esta máquina**; cada escenario del P4 debe medirse igual.
 - **Tokens de host del emulador** (`alg: none`): no pagan la verificación RS256 de producción.
-- **S5 (auditoría)** (`bench/failover.py`) no se midió en esta corrida. La **conmutación por error de Redis** sí se midió después por el Canal Sync: ~7 s de promoción de Sentinel y un hueco de servicio de 63 s (63–64) por las reconexiones, ver [ADR 0037](adr/0037-alta-disponibilidad-de-redis-con-sentinel.md) y [arquitectura §4.4](arquitectura.md#44-reliability--escenario-3-conmutación-por-error-de-redis).
+- **S5 (auditoría)** (`bench/failover.py`) no se midió en esta corrida. La **conmutación por error de Redis** sí se midió después por el Canal Sync: ~7 s de promoción de Sentinel y, con el cliente go-redis afinado, un hueco de servicio de ~2 s (antes ~63 s), ver [ADR 0037](adr/0037-alta-disponibilidad-de-redis-con-sentinel.md) y [arquitectura §4.4](arquitectura.md#44-reliability--escenario-3-conmutación-por-error-de-redis).
 
 ## 4. Cómo repetirlo
 

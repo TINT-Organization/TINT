@@ -360,12 +360,12 @@ Overlay opt-in (`docker-compose.sentinel.yml`): el arranque por defecto sigue en
 
 **Medida antes/después (infra real, misma máquina, 3 corridas, [ADR 0037](adr/0037-alta-disponibilidad-de-redis-con-sentinel.md#verificación-infra-real-misma-máquina-2026-12-12)):**
 
-| | Antes (instancia única) | Después (Sentinel) |
+| | Antes (instancia única) | Después (Sentinel + cliente afinado) |
 | :--- | :--- | :--- |
 | Caída del primario de Redis | Todas las salas pierden sincronía; los handshakes fallan hasta reponer el contenedor a mano | Sentinel promueve la réplica en ~7 s; las 50 salas reconectan y siguen sincronizadas (50/50) |
-| Hueco de servicio tras la caída | Indefinido (hasta intervención manual) | 63 s (63–64), mediana de 3 corridas |
+| Hueco de servicio tras la caída | Indefinido (hasta intervención manual) | ~2 s |
 
-El hueco de ~63 s es un hallazgo abierto: el `FailoverClient` de go-redis v9.7.0 sigue usando el primario caído hasta refrescar su vista, y el handshake de las reconexiones da `context deadline exceeded`. El tuning del cliente va en un commit aparte del dominio sync-core, con medición antes/después. Reemplaza la marca de "conmutación no medida" de la línea base de P4.
+El hueco con el `FailoverClient` por defecto era de ~63 s (el cliente seguía esperando el timeout de los comandos contra el primario caído en cada reconexión); afinando `FailoverOptions` en modo Sentinel (DialTimeout 500 ms, reintentos acotados) baja a ~2 s, el tiempo en que go-redis procesa `+switch-master`. Reemplaza la marca de "conmutación no medida" de la línea base de P4.
 
 ## 5. Contratos compartidos entre dominios
 
