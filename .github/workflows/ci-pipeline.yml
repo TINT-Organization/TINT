@@ -60,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [media-worker, analytics, audit-log, whip-ingest]
+        service: [media-worker, analytics, audit-log, whip-ingest, pg-sentinel]
     defaults:
       run:
         working-directory: services/${{ matrix.service }}
@@ -126,6 +126,11 @@ jobs:
           -e GATEWAY_HOST=localhost -e GATEWAY_HTTPS_PORT=443
           -e EDGE_RATE_PER_IP=300 -e EDGE_BURST_PER_IP=600
           tint-reverse-proxy:ci nginx -t
+      # Hot Spare de PostgreSQL (ADR 0035): haproxy -c valida la configuración de pg-router.
+      - name: Build pg-router image
+        run: docker build -t tint-pg-router:ci pg-router
+      - name: Validate HAProxy configuration
+        run: docker run --rm tint-pg-router:ci haproxy -c -f /usr/local/etc/haproxy/haproxy.cfg
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -397,15 +402,35 @@ jobs:
             --services "postgres,redis,minio,minio-init,analytics,audit-log,media-worker,identity-api,sync-core,social-core,gateway,web" \
             --timeout 300
 
+  # Escenario R1 (ADR 0035): nodo perdido y caída con reinicio contra el Hot Spare real, en un
+  # proyecto de Compose aislado. Falla si RTO > 10 s o si se pierde alguna fila confirmada.
+  replication-failover-smoke:
+    name: Confiabilidad · Hot Spare de PostgreSQL (R1)
+    runs-on: ubuntu-latest
+    needs: [python, compose-lint]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install "psycopg[binary]==3.2.13"
+      # Sin .env previo, env_sync lo crea desde la plantilla y genera JWT/TURN/INTERNAL al azar
+      # (con `cp` antes quedarían vacíos y env-check fallaría).
+      - name: Prepare .env
+        run: python3 scripts/env_sync.py
+      - name: Failover smoke (RTO ≤ 10 s, RPO = 0)
+        run: python3 scripts/replication_smoke.py --max-rto-s 10
+
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [go, python, web, identity-api, cpp, cpp-stream, android, sync-load-smoke, voice-load-smoke, stream-load-smoke, compose-lint, gitleaks, observability-smoke]
+    needs: [go, python, web, identity-api, cpp, cpp-stream, android, sync-load-smoke, voice-load-smoke, stream-load-smoke, compose-lint, gitleaks, observability-smoke, replication-failover-smoke]
     runs-on: ubuntu-latest
     steps:
       - name: Verificar resultado de todos los jobs
         run: |
-          echo "go=${{ needs.go.result }} python=${{ needs.python.result }} web=${{ needs.web.result }} identity-api=${{ needs.identity-api.result }} cpp=${{ needs.cpp.result }} cpp-stream=${{ needs.cpp-stream.result }} android=${{ needs.android.result }} load=${{ needs.sync-load-smoke.result }} voice-load=${{ needs.voice-load-smoke.result }} stream-load=${{ needs.stream-load-smoke.result }} compose-lint=${{ needs.compose-lint.result }} gitleaks=${{ needs.gitleaks.result }} obs_smoke=${{ needs.observability-smoke.result }}"
+          echo "go=${{ needs.go.result }} python=${{ needs.python.result }} web=${{ needs.web.result }} identity-api=${{ needs.identity-api.result }} cpp=${{ needs.cpp.result }} cpp-stream=${{ needs.cpp-stream.result }} android=${{ needs.android.result }} load=${{ needs.sync-load-smoke.result }} voice-load=${{ needs.voice-load-smoke.result }} stream-load=${{ needs.stream-load-smoke.result }} compose-lint=${{ needs.compose-lint.result }} gitleaks=${{ needs.gitleaks.result }} obs_smoke=${{ needs.observability-smoke.result }} r1=${{ needs.replication-failover-smoke.result }}"
           if [ "${{ needs.go.result }}" != "success" ] || \
              [ "${{ needs.python.result }}" != "success" ] || \
              [ "${{ needs.web.result }}" != "success" ] || \
@@ -418,7 +443,8 @@ jobs:
              [ "${{ needs.compose-lint.result }}" != "success" ] || \
              [ "${{ needs.gitleaks.result }}" != "success" ] || \
              [ "${{ needs.android.result }}" != "success" ] || \
-             [ "${{ needs.observability-smoke.result }}" != "success" ]; then
+             [ "${{ needs.observability-smoke.result }}" != "success" ] || \
+             [ "${{ needs.replication-failover-smoke.result }}" != "success" ]; then
             echo "::error::Pruebas o cobertura (≥ ${COVERAGE_MIN}%) no superadas. Merge bloqueado."
             exit 1
           fi
