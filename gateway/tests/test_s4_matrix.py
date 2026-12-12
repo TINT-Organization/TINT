@@ -166,6 +166,131 @@ class SyncRedisFailoverTests(unittest.TestCase):
         self.assertIsNone(failover.redis_primary_container("172.19.0.9", containers))
 
 
+class SyncRecoveryWindowTests(unittest.TestCase):
+    """Ventana de recuperación a partir de la actividad por segundo del Canal Sync en k6.
+
+    Entrada: muestras (epoch, métrica) de k6 (p. ej. sync_broadcast_latency_ms) mientras el canal
+    sirve. El hueco es la racha de segundos sin actividad tras la caída del primario; la
+    recuperación es el primer segundo con actividad después del hueco.
+    """
+
+    def test_detects_gap_and_recovery_after_kill(self):
+        # 4 muestras/s mientras sirve; sin muestras entre s=1 y s=8 (tras el kill en epoch 100).
+        samples = []
+        for s in [-2, -1, 0]:          # antes del kill y justo al caer
+            samples += [100.0 + s + i * 0.25 for i in range(4)]
+        for s in [9, 10]:              # tras recuperar
+            samples += [100.0 + s + i * 0.25 for i in range(4)]
+
+        out = failover.sync_recovery_window(samples, kill_epoch=100.0)
+
+        self.assertEqual(out["ultima_actividad_s"], 0)   # último segundo con tráfico antes del hueco
+        self.assertEqual(out["recupera_s"], 9)            # primer segundo con tráfico tras el hueco
+        self.assertEqual(out["hueco_s"], 9)               # 9 - 0
+        self.assertEqual(out["muestras"], 20)
+
+    def test_no_gap_when_traffic_never_stops(self):
+        samples = [100.0 + i * 0.25 for i in range(40)]   # 10 s continuos
+
+        out = failover.sync_recovery_window(samples, kill_epoch=100.0)
+
+        self.assertIsNone(out["recupera_s"])
+        self.assertIsNone(out["hueco_s"])
+
+    def test_never_recovers_reports_null_recovery(self):
+        # Tráfico solo antes y durante la caída; nunca vuelve.
+        samples = [100.0 - 2 + i * 0.25 for i in range(8)]   # s=-2,-1 y parte de 0
+
+        out = failover.sync_recovery_window(samples, kill_epoch=100.0)
+
+        self.assertIsNotNone(out["ultima_actividad_s"])
+        self.assertIsNone(out["recupera_s"])
+        self.assertIsNone(out["hueco_s"])
+
+    def test_empty_samples(self):
+        out = failover.sync_recovery_window([], kill_epoch=100.0)
+
+        self.assertEqual(out["muestras"], 0)
+        self.assertIsNone(out["recupera_s"])
+
+
+class SyncCommandCsvTests(unittest.TestCase):
+    """Extrae los comandos del host (ACK vs fallo) del CSV de k6 del bench de conmutación.
+
+    El script marca cada comando con una métrica Counter: `sync_cmd_ok` (recibió ACK) o
+    `sync_cmd_fail` (timeout/cierre). parse_sync_commands devuelve (epoch, acked) por comando,
+    lista que alimenta summarize_sync_commands."""
+
+    CSV = (
+        "metric_name,timestamp,metric_value\n"
+        "sync_cmd_ok,100,1\n"
+        "sync_broadcast_latency_ms,100,3\n"   # se ignora
+        "sync_cmd_fail,118,1\n"
+        "sync_cmd_ok,130,1\n"
+    )
+
+    def test_reads_ok_and_fail_rows(self):
+        rows = failover.parse_sync_commands(self.CSV.splitlines())
+
+        self.assertEqual(rows, [(100.0, True), (118.0, False), (130.0, True)])
+
+    def test_feeds_summary(self):
+        rows = failover.parse_sync_commands(self.CSV.splitlines())
+        # kill a los 15 s si el inicio fue en epoch 100 → relativo a 115.
+        out = failover.summarize_sync_commands([(t - 115.0, acked) for t, acked in rows], kill_at=0.0)
+
+        self.assertEqual((out["total"], out["ok"], out["fallidos"]), (3, 2, 1))
+
+
+class AckLatencyRecoveryTests(unittest.TestCase):
+    """Ventana de recuperación por la latencia de ACK por segundo (sync_ack_latency_ms).
+
+    La conmutación se ve como un pico de latencia de ACK tras la caída; la recuperación es el primer
+    segundo en que la latencia vuelve por debajo del umbral. parse_ack_latency lee (epoch, ms) del
+    CSV; ack_latency_recovery mide el pico y los segundos a recuperar."""
+
+    CSV = (
+        "metric_name,timestamp,metric_value\n"
+        "sync_ack_latency_ms,110,2\n"      # antes del kill: baja
+        "sync_cmd_ok,110,1\n"              # se ignora
+        "sync_ack_latency_ms,116,9000\n"   # tras el kill (115): pico
+        "sync_ack_latency_ms,120,8000\n"
+        "sync_ack_latency_ms,126,3\n"      # recuperada
+    )
+
+    def test_parses_latency_rows(self):
+        rows = failover.parse_ack_latency(self.CSV.splitlines())
+
+        self.assertEqual(rows, [(110.0, 2.0), (116.0, 9000.0), (120.0, 8000.0), (126.0, 3.0)])
+
+    def test_measures_peak_and_recovery(self):
+        rows = failover.parse_ack_latency(self.CSV.splitlines())
+
+        out = failover.ack_latency_recovery(rows, kill_epoch=115.0, umbral_ms=100.0)
+
+        self.assertEqual(out["pico_ms"], 9000.0)
+        # Primer segundo tras el kill con latencia <= umbral: epoch 126 → +11 s.
+        self.assertEqual(out["recupera_s"], 11)
+
+    def test_recovery_null_if_never_recovers(self):
+        rows = [(116.0, 9000.0), (120.0, 8000.0)]  # solo pico, nunca baja
+
+        out = failover.ack_latency_recovery(rows, kill_epoch=115.0, umbral_ms=100.0)
+
+        self.assertEqual(out["pico_ms"], 9000.0)
+        self.assertIsNone(out["recupera_s"])
+
+    def test_parse_metric_filters_by_name(self):
+        csv_lines = [
+            "metric_name,timestamp,metric_value",
+            "sync_hb,100,1",
+            "sync_cmd_ok,100,1",
+            "sync_hb,101,1",
+        ]
+
+        self.assertEqual(failover.parse_metric(csv_lines, "sync_hb"), [(100.0, 1.0), (101.0, 1.0)])
+
+
 class UnbuiltImageTests(unittest.TestCase):
     COMPOSE = "services:\n  gateway:\n    image: caddy:2.9-alpine\n  web:\n    build:\n      context: ./apps/web\nvolumes:\n  x:\n"
 
