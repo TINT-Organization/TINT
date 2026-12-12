@@ -40,6 +40,7 @@ Cada ADR de esta carpeta se escribió a partir de evidencia del repositorio (có
 | [0030](0030-tickets-por-servicio-minimo-privilegio.md) | Un ticket por servicio: audiencia propia y mínimo privilegio (Escenario 4) | Aceptada | 2026-11-23 | identity-api, sync, social, voice, stream, analytics, web, Android, infra |
 | [0031](0031-nginx-en-el-borde-y-caddy-como-router.md) | nginx en el borde y Caddy como router interno | Aceptada | 2026-11-23 | Infraestructura, CI |
 | [0032](0032-resiliencia-replicas-y-salud.md) | Resiliencia: réplicas de identity-api, salud y conmutación por error | Aceptada | 2026-11-23 | Infraestructura |
+| [0037](0037-alta-disponibilidad-de-redis-con-sentinel.md) | Alta disponibilidad de Redis con Sentinel (patrón Cluster, R3 escenario 3) | Aceptada | 2026-12-12 | Infraestructura, sync-core, identity-api, audit-log, analytics, media-worker |
 | [0039](0039-interoperabilidad-whip-externo-con-adaptador.md) | Interoperabilidad: publicar desde OBS con un adaptador WHIP y una capa sin simulcast | Propuesta | 2026-12-09 | stream-core, infraestructura |
 
 ```mermaid
