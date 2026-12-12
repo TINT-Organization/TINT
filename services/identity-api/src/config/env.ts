@@ -67,6 +67,19 @@ const envSchema = z.object({
   // Subida directa navegador → MinIO con URL PUT firmada.
   UPLOAD_URL_TTL_SECONDS: z.coerce.number().int().positive().default(900),
   MAX_UPLOAD_BYTES: z.coerce.number().int().positive().default(2 * 1024 * 1024 * 1024),
+  // Cortacircuitos de las dependencias (ADR 0038): fallos seguidos que lo abren, cuánto queda
+  // abierto y tiempo máximo de cada llamada a Redis, a MinIO y a los demás servicios.
+  CIRCUIT_FAILURE_THRESHOLD: z.coerce.number().int().positive().default(5),
+  CIRCUIT_OPEN_MS: z.coerce.number().int().positive().default(5000),
+  REDIS_CALL_TIMEOUT_MS: z.coerce.number().int().positive().default(1000),
+  MINIO_CALL_TIMEOUT_MS: z.coerce.number().int().positive().default(3000),
+  SERVICE_CALL_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
+  // Cierre ordenado ante SIGTERM (ADR 0038). DRAIN_DELAY: cuánto sigue aceptando conexiones con
+  // /healthz en 503 antes de cerrar el puerto; solo sirve si un registro con chequeo de salud (R2)
+  // la saca de rotación. Con el DNS de Docker, 0: Caddy reintenta en otra réplica el error de
+  // conexión. DRAIN_DELAY + TIMEOUT debe ser menor que stop_grace_period de Compose.
+  SHUTDOWN_DRAIN_DELAY_MS: z.coerce.number().int().nonnegative().default(0),
+  SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(8000),
   FIREBASE_PROJECT_ID: z.string().min(1, 'FIREBASE_PROJECT_ID es obligatorio'),
   // Solo desarrollo (ADR 0024): con valor, se aceptan los ID tokens sin firma (`alg: none`)
   // del Firebase Auth Emulator. Vacío = desactivado.
