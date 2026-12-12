@@ -18,7 +18,17 @@ import json
 import math
 
 CLIENTS = ("web", "identity-api")
-STORES = {"postgres": 5432, "redis": 6379, "mongodb": 27017, "minio": 9000}
+# Con el Hot Spare (ADR 0035) la capa de datos también tiene el standby, pg-router y pg-sentinel:
+# la web tampoco debe alcanzarlos.
+STORES = {
+    "postgres": 5432,
+    "postgres-replica": 5432,
+    "pg-router": 5432,
+    "pg-sentinel": 8090,
+    "redis": 6379,
+    "mongodb": 27017,
+    "minio": 9000,
+}
 PING_SAMPLES = 1000
 
 _DNS = {"ENOTFOUND", "EAI_AGAIN"}

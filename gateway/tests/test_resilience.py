@@ -19,7 +19,7 @@ CADDYFILE = ROOT / "gateway" / "Caddyfile"
 ADR = ROOT / "docs" / "adr" / "0032-resiliencia-replicas-y-salud.md"
 ADR_INDEX = ROOT / "docs" / "adr" / "README.md"
 
-ONE_SHOT = {"env-check", "minio-init", "mongo-init", "identity-migrate"}
+ONE_SHOT = {"env-check", "minio-init", "mongo-init", "identity-migrate", "postgres-init"}
 STORES = {"postgres", "redis", "mongodb", "minio"}
 
 
@@ -50,7 +50,8 @@ class MigrationsRunOnceTests(unittest.TestCase):
         self.assertEqual(migrate["build"], self.services["identity-api"]["build"])
         self.assertIn("npm run migrate", " ".join(migrate["command"]))
         self.assertEqual(migrate["restart"], "no")
-        self.assertEqual(migrate["depends_on"]["postgres"]["condition"], "service_healthy")
+        # ADR 0035: la base se alcanza por pg-router, que solo está sano con un primario detrás.
+        self.assertEqual(migrate["depends_on"]["pg-router"]["condition"], "service_healthy")
 
     def test_replicas_wait_for_the_migration_and_do_not_migrate(self):
         identity = self.services["identity-api"]

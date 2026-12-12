@@ -1,0 +1,2 @@
+# Se montan en contenedores Linux: un CRLF de un checkout en Windows rompería sh y PostgreSQL.
+* text eol=lf

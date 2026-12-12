@@ -39,6 +39,7 @@ def base_env() -> dict[str, str]:
         "MONGO_URI": "mongodb://mongo",
         "MONGO_APP_PASSWORD": "app",
         "CHAT_META_PEPPER": "pepper",
+        "REPLICATION_PASSWORD": "replication",
     }
     for key in GENERATED:
         env[key] = STRONG
