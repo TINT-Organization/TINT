@@ -51,7 +51,10 @@ flowchart TB
     end
 
     subgraph datos["Infraestructura - docker compose"]
-        PG[("PostgreSQL :5432")]
+        PG["pg-router :5432<br/>HAProxy TCP (ADR 0035)"]
+        PG1[("postgres<br/>primario")]
+        PG2[("postgres-replica<br/>Hot Spare")]
+        SEN["pg-sentinel<br/>Python"]
         RD[("Redis :6379")]
         MI[("MinIO :9000 / :9001")]
         MDB[("MongoDB :27017")]
@@ -85,6 +88,11 @@ flowchart TB
     MEDIA -- "UPDATE videos" --> PG
     AN -- "XREADGROUP analytics:events · revocación" --> RD
     AN -- "telemetry_events, room_kpis,<br/>room_heatmap, daily_active_users" --> PG
+    PG -- "solo al primario" --> PG1
+    PG1 == "WAL síncrono, slot" ==> PG2
+    SEN -- "chequeo 1 s · pg_promote · fencing" --> PG1
+    SEN -- "chequeo 1 s · pg_promote · fencing" --> PG2
+    PG -- "GET /role/{nodo}" --> SEN
 ```
 
 ## 3. Servicios y estado
@@ -345,6 +353,7 @@ Son los únicos puntos en los que un PR puede necesitar coordinar dos dominios (
 | JWT HS256 (guest token `tint:api` y tickets por servicio de `POST /rooms/:id/tickets/:service`) | identity-api → sync-core, social-core, voice-core, stream-core, analytics | [usuarios-e-identidad §4](usuarios-e-identidad.md#4-esquemas-de-tokens) · `JWT_SECRET`/`JWT_ISSUER` iguales en todos; `JWT_AUDIENCE` propia de cada servicio (`tint:sync`, `tint:social`, `tint:voice`, `tint:stream`, `tint:analytics`; identity-api `tint:api`). Cada verificador acepta solo su audiencia (un `aud` en lista de varios elementos se rechaza), comprueba `aud` antes que `exp`, exige `exp`, no arranca con un `JWT_SECRET` débil y registra cada rechazo sin el token ([ADR 0006](adr/0006-tickets-jwt-hs256-emitidos-por-identity-api.md), [ADR 0030](adr/0030-tickets-por-servicio-minimo-privilegio.md)) |
 | Protocolo del Canal Sync v2 | sync-core ↔ web | [sync-core/AGENTS.md](../services/sync-core/AGENTS.md#protocolo-del-canal-sync) · comandos `PLAY`/`PAUSE`/`SEEK`/`RATE`/`LOAD`/`VOLUME`/`QUALITY`; `volume` ∈ [0, 1] y `quality` ∈ {`auto`, `source`, `720p`, `360p`} viajan en broadcasts, `STATE` y `SYNC_CORRECTION` ([dominio-reproduccion §6.9](dominio-reproduccion.md#69-volumen-y-calidad-del-host-f8)); `SYNC_CHECK` acepta `version` opcional (última aplicada por el cliente; compatible hacia atrás) y tiene su propio límite de 5/s ([dominio-reproduccion §6.3](dominio-reproduccion.md#63-latido-rtt-y-drift)) |
 | Protocolo del Canal Social (`/ws/social`) | social-core ↔ web | [social-core/AGENTS.md](../services/social-core/AGENTS.md#protocolo-del-canal-social) · chat (con `spoiler`), reacciones, `laser_point`/`laser`, `poll_*`/`poll_state`, `recap_request`/`recap`, `chat_slow_mode`/`chat_mute`/`chat_settings`, `trivia_*` (incluido `trivia_launch_now`). Handshake: upgrade y cierre `4001`/`4003`/`4010` ([ADR 0014](adr/0014-upgrade-y-cierre-4xxx-para-estados-terminales.md)). REST `GET /api/v1/social/rooms/{id}/chat` (historial para el host, también con la sala deshabilitada). Láser, encuestas, moderación del chat y programación de trivias exigen el **ticket `social`** del host (HS256, `aud tint:social`, `role` host/cohost, `room_id` de la sala); social-core ya no acepta ID tokens de Firebase |
+| Base de datos por `pg-router:5432` (`DATABASE_URL`) y `GET /role/{nodo}` de pg-sentinel | infra (pg-router, pg-sentinel) → identity-api, identity-migrate, analytics, audit-log, media-worker | [ADR 0035](adr/0035-hot-spare-de-postgresql.md) · [pg-sentinel/AGENTS.md](../services/pg-sentinel/AGENTS.md#contrato-con-pg-router): ningún servicio llama a un nodo directo; solo el primario de turno recibe tráfico |
 | Comandos de reproducción en `room:{id}:sync` | sync-core → social-core (solo lectura) | social-core lee `PLAY`, `PAUSE`, `SEEK`, `RATE` y `LOAD` (`event_id`, `position_ms`, `status`, `rate`, `updated_at_ms`, `version`) para contar pausas y rebobinados del recap y para disparar las trivias en su posición (proyecta con su propio reloj, no con `updated_at_ms`); deduplica por `event_id` entre réplicas ([ADR 0012](adr/0012-trivia-con-reloj-del-servidor-y-ancla-del-recap.md)) |
 | Revocación (`token:revoked:{jti}` + `REVOKED`) | identity-api → sync-core, social-core, analytics, voice-core, web | [dominio-reproduccion §6.6](dominio-reproduccion.md#66-retirar-a-un-invitado-f5) · sync-core, social-core y voice-core leen `REVOKED` de `room:{id}:sync` y cierran con 4001; analytics consulta la clave en cada petición; retirar, bloquear (`room_bans`) y borrar la sala usan la misma vía ([ADR 0007](adr/0007-revocacion-por-clave-redis-y-cierre-4001.md), [ADR 0013](adr/0013-bloqueo-de-invitados-por-dispositivo.md)) |
 | `mediaId` / `media_id` | identity-api → web → sync-core | [dominio-reproduccion §6.7](dominio-reproduccion.md#67-subida-y-cambio-de-vídeo) · con la biblioteca, `mediaId = videos.id` |
@@ -416,7 +425,10 @@ flowchart TB
             end
 
             subgraph StorageSubnet ["Private Persistence Subnet"]
-                PostgreSQL[("«artifact» tint-postgres<br/>PostgreSQL 16")]
+                PgRouter["«artifact» tint-pg-router<br/>HAProxy 3.2 (TCP)"]
+                PostgreSQL[("«artifact» tint-postgres<br/>PostgreSQL 16 (nodo 1)")]
+                PostgreSQLReplica[("«artifact» tint-postgres-replica<br/>PostgreSQL 16 (Hot Spare)")]
+                PgSentinel["«artifact» tint-pg-sentinel (Python)"]
                 Redis[("«artifact» tint-redis<br/>Redis 7 (AOF)")]
                 MinIO[("«artifact» tint-minio<br/>MinIO S3 Storage")]
                 MongoDB[("«artifact» tint-mongodb<br/>MongoDB 8.0")]
@@ -426,11 +438,13 @@ flowchart TB
                 EnvCheck["«artifact» tint-env-check<br/>(Validation Job)"]
                 MinioInit["«artifact» tint-minio-init<br/>(Bucket Setup)"]
                 MongoInit["«artifact» tint-mongo-init<br/>(Role Setup)"]
+                PostgresInit["«artifact» tint-postgres-init<br/>(Replication Role Setup)"]
                 AuthEmulator["«artifact» tint-firebase-auth-emulator<br/>(Dev Only)"]
             end
 
             subgraph Volumes ["Host Storage Volumes"]
                 VolPG[("postgres-data")]
+                VolPG2[("postgres-replica-data")]
                 VolRD[("redis-data")]
                 VolMI[("minio-data")]
                 VolMDB[("mongo-data")]
@@ -448,6 +462,10 @@ flowchart TB
 
     %% Allocated-to Storage Volume Bindings
     PostgreSQL --- VolPG
+    PostgreSQLReplica --- VolPG2
+    PgRouter ==>|"Internal Bridge: TCP solo al primario"| PostgreSQL
+    PostgreSQL ==>|"Streaming replication síncrona"| PostgreSQLReplica
+    PgSentinel -.->|"Chequeo y promoción"| PostgreSQLReplica
     Redis --- VolRD
     MinIO --- VolMI
     MongoDB --- VolMDB
@@ -472,7 +490,7 @@ flowchart TB
 
 - **Contenedores de aplicación:** `web` construye la SPA y la sirve con nginx en `5173`; `identity-api` compila Node 22, aplica las migraciones y escucha en `8081`; `stream-core` expone WHIP/WHEP en `8086` y su puerto UDP. El gateway usa los nombres internos de todos los upstreams.
 - **Servicios externos:** Firebase Auth es el proveedor de identidad en producción; el contenedor `firebase-auth-emulator` solo habilita el login local de desarrollo. Caddy solicita certificados públicos a Let's Encrypt mediante ACME; en local puede usar el certificado autofirmado de Caddy.
-- **Orden de arranque** (`depends_on`): `env-check` valida `.env` antes de crear servicios; `minio-init` espera a que MinIO esté sano; `mongo-init` espera a MongoDB sano; `identity-api` y `media-worker` esperan a PostgreSQL, Redis y el bucket; analytics espera a PostgreSQL y Redis; los canales esperan a Redis.
+- **Orden de arranque** (`depends_on`): `env-check` valida `.env` antes de crear servicios; `postgres` → `pg-sentinel` → `pg-router` (sano solo con un primario) → `postgres-init` → `postgres-replica`, y los clientes de la base esperan a `pg-router` sano ([ADR 0035](adr/0035-hot-spare-de-postgresql.md)); `minio-init` espera a que MinIO esté sano; `mongo-init` espera a MongoDB sano; `identity-api` y `media-worker` esperan a PostgreSQL, Redis y el bucket; analytics espera a PostgreSQL y Redis; los canales esperan a Redis.
 - **Salud y métricas:** gateway, web, identity-api, analytics, social-core, sync-core, voice-core y stream-core tienen healthcheck; media-worker se comprueba mediante su endpoint HTTP interno en `:8088`, sin publicarlo al host. Solo sync-core expone `/metrics` (Prometheus). `env-check`, `minio-init` y `mongo-init` son tareas de una sola ejecución y deben terminar correctamente.
 - **Réplicas:** compose levanta **una** réplica de cada servicio. El diseño soporta N réplicas de sync-core y social-core (Pub/Sub, CAS y `HSETNX` entre réplicas); voice-core solo admite **una** (membresía en memoria, [dominio-voz §9](dominio-voz.md#9-limitaciones-conocidas)). No hay balanceador ni configuración multirréplica en el repositorio.
 - **Patrones documentados:** despliegue un contenedor por servicio, entrada única HTTPS mediante gateway, jobs one-shot de validación/inicialización, persistencia con volúmenes Docker, healthchecks de liveness, servicios externos para identidad y certificados, `network_mode: host` para coturn y réplicas horizontales previstas solo donde Redis permite compartir estado.
@@ -482,7 +500,11 @@ flowchart TB
 | `tint-env-check` | Imagen `alpine:3.20`, tarea de validación que termina | — | — | Secretos y niveles de log requeridos |
 | `tint-reverse-proxy` | Imagen propia (`reverse-proxy/Dockerfile`): nginx 1.27.5; borde TLS, HSTS, cabeceras, límite por IP y `/tint-media/*` → MinIO ([ADR 0031](adr/0031-nginx-en-el-borde-y-caddy-como-router.md)) | 80 → 80 · 443 → 443 | `edge-certs:/etc/nginx/certs` | `GATEWAY_HOST`, `GATEWAY_HTTPS_PORT`, `EDGE_RATE_PER_IP`, `EDGE_BURST_PER_IP` |
 | `tint-gateway` | Imagen propia (`gateway/Dockerfile`): Caddy 2.9.1 con `caddy-ratelimit` v0.1.0 ([ADR 0028](adr/0028-limites-y-cabeceras-de-seguridad-en-el-gateway.md)); router interno HTTP `:8080`, `forward_auth`, límite por usuario | ninguno (interno) | `gateway-data:/data` · `gateway-config:/config` | upstreams `*_UPSTREAM`, `GATEWAY_LOG_LEVEL` |
-| `tint-postgres` | Imagen `postgres:16-alpine` | 5432 → 5432 | `postgres-data:/var/lib/postgresql/data` | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` |
+| `tint-pg-router` | `build: ./pg-router` (HAProxy 3.2.28 TCP). Única dirección de la base (`pg-router:5432`): solo pasa tráfico al nodo que `pg-sentinel` dice primario ([ADR 0035](adr/0035-hot-spare-de-postgresql.md)) | `127.0.0.1:5432` → 5432 (solo desarrollo) | — | — |
+| `tint-postgres` | Imagen `postgres:16-alpine`, nodo 1 del Hot Spare (arranque `postgres/entrypoint.sh`, `PG_BOOTSTRAP=initdb-or-clone`) | ninguno | `postgres-data:/var/lib/postgresql/data` | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `REPLICATION_PASSWORD`, `PG_NODE_NAME` |
+| `tint-postgres-replica` | Imagen `postgres:16-alpine`, nodo 2: standby síncrono clonado con `pg_basebackup` (`PG_BOOTSTRAP=clone`) | ninguno | `postgres-replica-data:/var/lib/postgresql/data` | Las mismas que `tint-postgres` |
+| `tint-pg-sentinel` | `build: ./services/pg-sentinel` (`python:3.11-slim`, usuario `sentinel`): promueve el standby y aísla al primario viejo | ninguno (`:8090` interno) | — | `POSTGRES_*`, `SENTINEL_NODES`, `SENTINEL_INTERVAL_S`, `SENTINEL_FAIL_THRESHOLD` |
+| `tint-postgres-init` | Imagen `postgres:16-alpine`, se ejecuta una vez tras `pg-router` sano: crea o actualiza el rol `replicator` | — | — | `POSTGRES_*`, `REPLICATION_PASSWORD` |
 | `tint-redis` | Imagen `redis:7-alpine` (`--appendonly yes`) | 6379 → 6379 | `redis-data:/data` | — |
 | `tint-minio` | Imagen `pgsty/minio` fijada por digest SHA-256 (la oficial no está disponible) | 9000 → 9000 (API) · 9001 → 9001 (consola) | `minio-data:/data` | `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `MINIO_API_CORS_ALLOW_ORIGIN` (de `MINIO_CORS_ALLOW_ORIGIN`) |
 | `tint-minio-init` | Imagen `pgsty/mc` fijada por digest SHA-256, se ejecuta una vez | — | — | `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `MINIO_BUCKET` |
@@ -569,7 +591,7 @@ Cada capa tiene su red de Compose y cada servicio entra solo en las que necesita
 | :--- | :--- | :--- |
 | `edge` | Presentación y Acceso | gateway, web, emulador de login local |
 | `app` | Servicios | gateway, web (salto S1), identity-api y los núcleos |
-| `data` | Datos | PostgreSQL, Redis, MongoDB, MinIO y los servicios que los usan; en producción es `internal: true` |
+| `data` | Datos | PostgreSQL (`postgres`, `postgres-replica`, `pg-router`, `pg-sentinel`, `postgres-init`; ADR 0035), Redis, MongoDB, MinIO y los servicios que los usan; en producción es `internal: true` |
 | `media` | Medios | MinIO y gateway (URLs firmadas) |
 
 `web`, `gateway` y el emulador no pertenecen a `data`; `media-worker` y `audit-log` solo a `data`. coturn usa la red del host. En desarrollo las bases publican en `127.0.0.1`; en producción no publican nada (stream-core y whip-ingest conservan su UDP de medios; MinIO ya no publica 9000, ADR 0031). whip-ingest solo pertenece a `app` (ADR 0039). Las reglas las comprueba `gateway/tests/test_network_segmentation.py`.
@@ -587,7 +609,7 @@ Cada capa tiene su red de Compose y cada servicio entra solo en las que necesita
 | stream-core | 8086 · UDP `STREAM_UDP_PORT` | `docker compose` (`/api/v1/stream/*` WHIP/WHEP, `/healthz`) |
 | coturn | 3478 · 49160–49200 | `docker compose` (STUN/TURN, red del host) |
 | Firebase Auth Emulator | 9099 (solo `127.0.0.1`) | `docker compose` de desarrollo: login local del host ([ADR 0024](adr/0024-login-local-con-firebase-auth-emulator.md)); no existe en producción |
-| PostgreSQL | 5432 (solo `127.0.0.1`) | no se publica en producción |
+| PostgreSQL (`pg-router`) | 5432 (solo `127.0.0.1`) | entra por `pg-router` al primario de turno; los nodos `postgres` y `postgres-replica` no publican nada ([ADR 0035](adr/0035-hot-spare-de-postgresql.md)); no se publica en producción |
 | Redis | 6379 (solo `127.0.0.1`) | no se publica en producción |
 | MinIO | 9000 (API) · 9001 (consola, solo `127.0.0.1`) | en producción ninguno: los vídeos salen por `https://<host>/tint-media/*` ([ADR 0031](adr/0031-nginx-en-el-borde-y-caddy-como-router.md)) |
 | MongoDB | 27017 (solo `127.0.0.1`) | `docker compose` (metadatos del chat; social-core); no se publica en producción |
@@ -704,6 +726,7 @@ Campos obligatorios: `timestamp` (ISO UTC con ms), `level` (`debug|info|warn|err
 - **Android:** el job `android` (JDK 17, Gradle) corre `testDebugUnitTest`, `koverVerifyDebug` (mínimo 85 %) y `assembleDebug` en `apps/android`.
 - **Diferencia con el gate de AGENTS:** el gate de `apps/web` en el [AGENTS raíz](../AGENTS.md#gates-por-dominio) incluye `npm run build`, pero el job `web` del CI no lo ejecuta (solo lint, typecheck y vitest).
 - **Carga:** el job `voice-load-smoke` corre 50 VUs de señalización de voz (rotación en salas de 5, umbrales de entrada, reenvío y autorización); el job `sync-load-smoke` corre 50 VUs; la prueba completa de 500 conexiones (SYNC-TEST-01) se corre a mano desde otra máquina ([dominio-reproduccion §14](dominio-reproduccion.md#14-verificación-y-resultados)).
+- **Confiabilidad (R1, [ADR 0035](adr/0035-hot-spare-de-postgresql.md)):** el job `replication-failover-smoke` levanta la base en un proyecto aislado, pierde el primario (`docker kill`) y luego tumba su proceso (`pg_ctl stop -m immediate`) y falla si RTO > 10 s o si falta una fila confirmada. Local: `make smoke-replication`; contra el stack: `make failover-db`.
 - **Local:** `make test-all` (Go, Python, web, identity-api y C++) y `make up`/`make down`.
 - **E2E con navegador real (local, fuera de CI):** `make e2e-system` recorre el sistema completo por `https://localhost` con el login del Firebase Auth Emulator: flujo `watch` (subida, invitada, sincronía, chat, encuesta, trivia y KPIs) y flujo `live` (WHIP/WHEP, encuesta, trivia, voz en escenario y fin del evento). `make e2e-voice` y `make e2e-stream` prueban cada servicio por separado contra sus puertos.
 
@@ -754,4 +777,5 @@ Campos obligatorios: `timestamp` (ISO UTC con ms), `level` (`debug|info|warn|err
 | media-worker | [services/media-worker/README.md](../services/media-worker/README.md) | [services/media-worker/AGENTS.md](../services/media-worker/AGENTS.md) |
 | analytics | [services/analytics/README.md](../services/analytics/README.md) | [services/analytics/AGENTS.md](../services/analytics/AGENTS.md) |
 | voice-core | [services/voice-core/README.md](../services/voice-core/README.md) | [services/voice-core/AGENTS.md](../services/voice-core/AGENTS.md) |
+| pg-sentinel | [services/pg-sentinel/README.md](../services/pg-sentinel/README.md) | [services/pg-sentinel/AGENTS.md](../services/pg-sentinel/AGENTS.md) |
 | stream-core | [services/stream-core/README.md](../services/stream-core/README.md) | [services/stream-core/AGENTS.md](../services/stream-core/AGENTS.md) |

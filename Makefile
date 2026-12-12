@@ -1,11 +1,11 @@
 GO_SERVICES := services/sync-core services/social-core
-PY_SERVICES := services/media-worker services/analytics services/audit-log services/whip-ingest
+PY_SERVICES := services/media-worker services/analytics services/audit-log services/whip-ingest services/pg-sentinel
 COVERAGE_MIN := 85
 
 NODE_SERVICES := services/identity-api
 CPP_SERVICES := services/voice-core
 
-.PHONY: up down env-sync backup restore smoke-persistence test-all test-go test-python test-web test-node test-cpp test-stream smoke-stream load-stream load-voice e2e-voice observability health logs smoke-observability secrets smoke-secrets prototype-health e2e-stream e2e-system test-android
+.PHONY: up down env-sync backup restore smoke-persistence failover-db db-rejoin smoke-replication test-all test-go test-python test-web test-node test-cpp test-stream smoke-stream load-stream load-voice e2e-voice observability health logs smoke-observability secrets smoke-secrets prototype-health e2e-stream e2e-system test-android
 
 # Arranque recomendado: completa .env con lo que falte de .env.example y reconstruye
 # (tras un git pull, las imágenes viejas no tienen el código nuevo).
@@ -27,6 +27,23 @@ restore:
 # Persistencia en un proyecto aislado (no toca tu stack): recrear, respaldar/restaurar y down -v.
 smoke-persistence:
 	python3 scripts/persistence_smoke.py
+
+# Hot Spare de PostgreSQL (escenario R1, ADR 0035).
+# make failover-db [STIMULUS=lost|crash]  → mide RTO y RPO contra el stack arriba (exige RTO ≤ 10 s, RPO = 0)
+# make db-rejoin NODE=postgres [CLONE=1]  → vuelve a unir un primario viejo como standby (pg_rewind;
+#                                            con CLONE=1 BORRA los datos de ese nodo y lo clona)
+# make smoke-replication                  → las dos pruebas en un proyecto aislado (no toca tu stack)
+failover-db:
+	python3 bench/db_failover.py --stimulus $${STIMULUS:-lost} --max-rto-s 10 --max-rpo-rows 0
+
+db-rejoin:
+	@test -n "$(NODE)" || (echo "Uso: make db-rejoin NODE=postgres|postgres-replica [CLONE=1]" && exit 1)
+	docker compose stop $(NODE)
+	docker compose run --rm --no-deps $(NODE) rejoin $(if $(CLONE),--clone,)
+	docker compose up -d --no-deps $(NODE)
+
+smoke-replication:
+	python3 scripts/replication_smoke.py
 
 down:
 	docker compose down

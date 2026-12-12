@@ -1,0 +1,8 @@
+.ruff_cache/
+.pytest_cache/
+.coverage
+**/__pycache__/
+tests/
+README.md
+AGENTS.md
+requirements-dev.txt
