@@ -2,6 +2,7 @@ package redisclient
 
 import (
 	"testing"
+	"time"
 
 	"github.com/HanamDavid/tint-monorepo/services/sync-core/internal/config"
 )
@@ -86,5 +87,46 @@ func TestBuildURLInvalida(t *testing.T) {
 func TestBuildSentinelSinNombre(t *testing.T) {
 	if _, err := Build(config.Config{RedisSentinelAddrs: []string{"sentinel-1:26379"}}); err == nil {
 		t.Fatal("se esperaba error sin REDIS_MASTER_NAME en modo Sentinel")
+	}
+}
+
+// En modo Sentinel, el cliente acorta el fallo tras la conmutación (R3, ADR 0037):
+// un marcado o un comando contra el primario caído no debe costar los segundos
+// del timeout por defecto. Fija DialTimeout corto y reintentos acotados para
+// que, mientras Sentinel promueve y el pool se reconstruye, cada intento falle
+// rápido y se reintente contra el primario nuevo. No afecta la operación normal
+// (el camino caliente no reintenta ni redial salvo fallo de conexión).
+func TestBuildSentinelAfinaConmutacion(t *testing.T) {
+	rdb, err := Build(config.Config{
+		RedisSentinelAddrs: []string{"sentinel-1:26379"},
+		RedisMasterName:    "tint-primary",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rdb.Close()
+	opt := rdb.Options()
+	if opt.DialTimeout <= 0 || opt.DialTimeout > time.Second {
+		t.Errorf("DialTimeout = %v, se esperaba corto (<= 1s) para fallar rápido tras la conmutación", opt.DialTimeout)
+	}
+	if opt.MaxRetries < 1 {
+		t.Errorf("MaxRetries = %d, se esperaba >= 1 para reintentar contra el primario nuevo", opt.MaxRetries)
+	}
+	if opt.MinRetryBackoff <= 0 || opt.MinRetryBackoff > 100*time.Millisecond {
+		t.Errorf("MinRetryBackoff = %v, se esperaba un backoff pequeño", opt.MinRetryBackoff)
+	}
+}
+
+// El cliente de una sola instancia conserva los valores por defecto de go-redis:
+// el afinamiento de conmutación es solo del modo Sentinel.
+func TestBuildSingleNodeSinAfinarTimeouts(t *testing.T) {
+	rdb, err := Build(config.Config{RedisURL: "redis://redis:6379"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rdb.Close()
+	// go-redis por defecto: DialTimeout 5s. No lo tocamos fuera de Sentinel.
+	if rdb.Options().DialTimeout != 5*time.Second {
+		t.Errorf("DialTimeout = %v, se esperaba el defecto 5s en una sola instancia", rdb.Options().DialTimeout)
 	}
 }

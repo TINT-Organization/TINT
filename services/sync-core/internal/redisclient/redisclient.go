@@ -10,6 +10,7 @@ package redisclient
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 
@@ -32,6 +33,17 @@ func Build(cfg config.Config) (*redis.Client, error) {
 		fo := &redis.FailoverOptions{
 			MasterName:    cfg.RedisMasterName,
 			SentinelAddrs: cfg.RedisSentinelAddrs,
+			// Afinamiento de conmutación (R3, ADR 0037): tras promover Sentinel, el
+			// pool se reconstruye y un comando contra el primario caído no debe
+			// costar los 5 s del DialTimeout por defecto. Con un marcado corto y
+			// reintentos acotados, cada intento fallido se resuelve rápido y se
+			// reintenta contra el primario nuevo, acortando el hueco de servicio.
+			// No afecta la operación normal: fuera de un fallo de conexión no se
+			// redial ni se reintenta en el camino caliente.
+			DialTimeout:     500 * time.Millisecond,
+			MaxRetries:      3,
+			MinRetryBackoff: 20 * time.Millisecond,
+			MaxRetryBackoff: 200 * time.Millisecond,
 		}
 		// Las credenciales y la base de datos se reutilizan desde REDIS_URL
 		// si está presente (los Sentinels solo resuelven la dirección del
