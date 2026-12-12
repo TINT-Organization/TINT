@@ -12,7 +12,7 @@ media="$(mktemp -d)"
 trap 'rm -rf "$media"' EXIT
 
 # Clip de prueba de 10 min (barras de color + tono) generado con el ffmpeg del media-worker.
-# media-worker tiene réplicas (ADR 0033): se usa la primera.
+# media-worker tiene réplicas (ADR 0034): se usa la primera.
 worker="$(cd "$here/../.." && docker compose ps -q media-worker | head -n1)"
 docker exec "$worker" ffmpeg -loglevel error -y \
   -f lavfi -i testsrc2=size=640x360:rate=15 -f lavfi -i sine=frequency=440 -t 600 \

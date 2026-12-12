@@ -37,7 +37,8 @@ class GatewayConfigTests(unittest.TestCase):
         self.assertIn("copy_headers X-User-Id X-User-Sub X-User-Role X-User-Room-Id X-User-Nick", caddyfile)
         self.assertIn("import service_timeout", caddyfile)
         self.assertIn("reverse_proxy @identity {\n        import identity_upstream", caddyfile)
-        self.assertIn("reverse_proxy @sync {$SYNC_CORE_UPSTREAM:sync-core:8080}", caddyfile)
+        # sync-core con réplicas (ADR 0033): la ruta /ws/sync usa el upstream balanceado, igual que identity.
+        self.assertIn("reverse_proxy @sync {\n        import sync_upstream", caddyfile)
         self.assertIn("reverse_proxy @social {$SOCIAL_CORE_UPSTREAM:social-core:8082}", caddyfile)
         self.assertIn("reverse_proxy @analytics {$ANALYTICS_UPSTREAM:analytics:8084}", caddyfile)
         self.assertIn("@voice path /ws/voice /ws/voice/*", caddyfile)
@@ -55,11 +56,27 @@ class GatewayConfigTests(unittest.TestCase):
         # WHIP/WHEP por HTTP a stream-core (HU-LIVE-06, R8). Debe ir antes del catch-all /api/*.
         caddyfile = CONFIG.read_text(encoding="utf-8")
 
-        self.assertIn("@stream_api path /api/v1/stream/*", caddyfile)
-        self.assertIn("reverse_proxy @stream_api {$STREAM_CORE_UPSTREAM:stream-core:8086}", caddyfile)
-        self.assertLess(
-            caddyfile.index("@stream_api path"), caddyfile.index("@identity path /api/*")
+        self.assertIn(
+            "@stream_api {\n        path /api/v1/stream/*\n        not path /api/v1/stream/ingest/*\n",
+            caddyfile,
         )
+        self.assertIn("reverse_proxy @stream_api {$STREAM_CORE_UPSTREAM:stream-core:8086}", caddyfile)
+        self.assertLess(caddyfile.index("@stream_api {"), caddyfile.index("@identity path /api/*"))
+
+    def test_gateway_routes_whip_ingest_under_the_stream_audience(self):
+        # Interoperabilidad (ADR 0039): OBS publica en /api/v1/stream/ingest/{sala}/whip. Al estar
+        # bajo /api/v1/stream/, forward_auth exige un ticket tint:stream; el prefijo se quita hacia
+        # MediaMTX y se devuelve en el Location para que el DELETE de OBS vuelva por el gateway.
+        caddyfile = CONFIG.read_text(encoding="utf-8")
+        self.assertIn(
+            "@whip_ingest path_regexp whip_ingest ^/api/v1/stream/ingest/"
+            "([A-Za-z0-9_-]{1,64}/whip(/[A-Za-z0-9-]+)?)$",
+            caddyfile,
+        )
+        self.assertIn("reverse_proxy @whip_ingest {$WHIP_INGEST_UPSTREAM:whip-ingest:8889}", caddyfile)
+        self.assertIn("rewrite /{re.whip_ingest.1}?{query}", caddyfile)
+        self.assertIn("header_down Location ^/ /api/v1/stream/ingest/", caddyfile)
+        self.assertLess(caddyfile.index("@whip_ingest"), caddyfile.index("@stream_api {"))
 
     def test_gateway_hides_internal_identity_routes(self):
         # /api/v1/internal/* solo para la red interna (ADR 0019). forward_auth llama a auth/check

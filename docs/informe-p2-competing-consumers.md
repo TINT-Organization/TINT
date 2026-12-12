@@ -8,7 +8,7 @@
 | **Máquina** | Un portátil: 4 núcleos, 13 GiB, Docker 29.9.2; todo corre en el mismo host |
 | **Datos** | [metricas-p2-competing-consumers.csv](metricas-p2-competing-consumers.csv) (una fila por corrida) |
 | **Banco** | `bench/competing_consumers.py`, `bench/compose.competing.yml`, `bench/k6/competing-users.js`, `bench/summarize_cc.py` |
-| **Estado** | Medición, informe e **implementación** de 2 réplicas con un evento por lectura ([ADR 0033](adr/0033-competing-consumers-en-media-worker.md)); resultado "después" medido en la sección 4.6 |
+| **Estado** | Medición, informe e **implementación** de 2 réplicas con un evento por lectura ([ADR 0034](adr/0034-competing-consumers-en-media-worker.md)); resultado "después" medido en la sección 4.6 |
 
 ## 1. Resumen ejecutivo
 
@@ -178,7 +178,7 @@ Hubo una sola corrida por nivel y 0 % de errores HTTP en todas: las peticiones n
 
 ### 4.6 Después: código nuevo con 2 réplicas (M8)
 
-Implementado en esta rama ([ADR 0033](adr/0033-competing-consumers-en-media-worker.md)):
+Implementado en esta rama ([ADR 0034](adr/0034-competing-consumers-en-media-worker.md)):
 - `DEFAULT_COUNT = 1`, configurable con `MEDIA_WORKER_COUNT`;
 - 2 réplicas en Compose (`MEDIA_WORKER_REPLICAS`);
 - limpieza de consumidores fantasma al arrancar.
@@ -226,7 +226,7 @@ Lo que **no** cambia con esta implementación:
 | ✗ | Concurrencia dentro de un solo proceso (pool) | — | — | Descartada: pierde el aislamiento ante fallos y la conmutación (mismo argumento que `cluster` en ADR 0032). |
 
 **Recomendación.**
-- Un PR de media-worker con **S1 + S3 + S4** y el ADR 0033.
+- Un PR de media-worker con **S1 + S3 + S4** y el ADR 0034.
 - Un PR de infra con **S2**: réplicas, `cpus` y `MEDIA_WORKER_REPLICAS=2` por defecto, que es el knee medido.
 - **S5** en otro PR, y **S6/S7** según las preguntas de la sección 8.
 - Después, repetir este banco con el código nuevo (los mismos comandos) para cerrar el "después" con datos reales.
@@ -244,7 +244,7 @@ Lo que **no** cambia con esta implementación:
    - `deploy.replicas: ${MEDIA_WORKER_REPLICAS:-2}` y `deploy.resources.limits.cpus`;
    - consumidor estable por réplica: servicios explícitos o `{{.Task.Slot}}`, según lo que se decida;
    - documentar en `.env.example`.
-6. **Docs:** ADR 0033 (Competing Consumers + presupuesto de CPU), `services/media-worker/AGENTS.md`, `docs/dominio-reproduccion.md` §6.7, `docs/arquitectura.md` (vista de despliegue).
+6. **Docs:** ADR 0034 (Competing Consumers + presupuesto de CPU), `services/media-worker/AGENTS.md`, `docs/dominio-reproduccion.md` §6.7, `docs/arquitectura.md` (vista de despliegue).
 7. **Banco:** volver a correr `bench/competing_consumers.py` sin el envoltorio (con las variables nuevas) y añadir las filas "después" al CSV. Opcional: un smoke en CI con 2 vídeos remux y 2 workers.
 
 ## 8. Preguntas para decidir

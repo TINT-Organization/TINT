@@ -39,7 +39,7 @@ class TriggerSettings:
 
     redis_url: str = "redis://localhost:6379"
     consumer: str = ""
-    # Eventos por `XREADGROUP`; 1 para que las réplicas compitan por cada vídeo (ADR 0033).
+    # Eventos por `XREADGROUP`; 1 para que las réplicas compitan por cada vídeo (ADR 0034).
     count: int = DEFAULT_COUNT
 
     @classmethod

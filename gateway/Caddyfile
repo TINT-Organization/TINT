@@ -36,6 +36,30 @@
     lb_try_interval 250ms
     fail_duration 10s
     max_fails 3
+    # Sin 503 (ADR 0038): identity-api lo responde, con Retry-After, cuando falta una dependencia que
+    # comparten todas las réplicas (Redis, MinIO). Contarlo como falla las sacaba a todas de rotación
+    # y el cliente esperaba lb_try_duration por el 503 de Caddy. Una réplica que se apaga se detecta
+    # igual: rechaza la conexión.
+    unhealthy_status 500 502 504
+    transport http {
+        dial_timeout 5s
+        response_header_timeout 5s
+    }
+}
+
+# sync-core con réplicas (ADR 0033): mismo patrón que identity-api. El DNS de Docker devuelve una IP
+# por réplica y Caddy reparte las conexiones /ws/sync por menor número de conexiones. P1 usa el DNS
+# de Docker; la política de reparto es la que R2 (service discovery) podrá cambiar. Son conexiones
+# WebSocket de larga vida: least_conn reparte mejor que round-robin cuando unas duran más que otras.
+(sync_upstream) {
+    dynamic a {$SYNC_CORE_HOST:sync-core} {$SYNC_CORE_PORT:8080} {
+        refresh 5s
+    }
+    lb_policy least_conn
+    # Salud pasiva: la réplica que falla sale de rotación 10 s (Caddy no sondea upstreams dinámicos;
+    # la salud activa la da el healthcheck de Compose).
+    fail_duration 10s
+    max_fails 3
     unhealthy_status 5xx
     transport http {
         dial_timeout 5s
@@ -149,8 +173,22 @@ http://:8080 {
         import service_timeout
     }
 
+    # Interoperabilidad (ADR 0039): ingesta WHIP de clientes externos como OBS. forward_auth ya exigió
+    # un ticket tint:stream (la ruta está bajo /api/v1/stream/); el hook de whip-ingest comprueba con
+    # stream-core que sea del host de esa sala. MediaMTX espera /{sala}/whip[/{sesión}] y devuelve un
+    # Location sin el prefijo público: se reescribe para que PATCH/DELETE vuelvan por aquí.
+    @whip_ingest path_regexp whip_ingest ^/api/v1/stream/ingest/([A-Za-z0-9_-]{1,64}/whip(/[A-Za-z0-9-]+)?)$
+    reverse_proxy @whip_ingest {$WHIP_INGEST_UPSTREAM:whip-ingest:8889} {
+        rewrite /{re.whip_ingest.1}?{query}
+        header_down Location ^/ /api/v1/stream/ingest/
+        import service_timeout
+    }
+
     # Transmisión en vivo: señalización WHIP/WHEP por HTTP (HU-LIVE-06, ADR 0018).
-    @stream_api path /api/v1/stream/*
+    @stream_api {
+        path /api/v1/stream/*
+        not path /api/v1/stream/ingest/*
+    }
     reverse_proxy @stream_api {$STREAM_CORE_UPSTREAM:stream-core:8086} {
         import service_timeout
     }
@@ -172,8 +210,8 @@ http://:8080 {
     }
 
     @sync path /ws/sync /ws/sync/*
-    reverse_proxy @sync {$SYNC_CORE_UPSTREAM:sync-core:8080} {
-        import service_timeout
+    reverse_proxy @sync {
+        import sync_upstream
     }
 
     @social path /ws/social /ws/social/*

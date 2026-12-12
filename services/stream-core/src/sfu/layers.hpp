@@ -31,6 +31,7 @@ std::optional<int> layer_for_rid(const std::string& rid, const std::vector<std::
 
 // Aprende SSRC -> capa con la extensión rtp-stream-id y la conserva cuando el navegador
 // deja de enviarla (Chrome la quita tras recibir RR). Solo lo usa el hilo de ingesta.
+// Si la oferta no trae rids (publicador WHIP sin simulcast, ADR 0039), el primer SSRC es la capa 0.
 class SimulcastDemux {
  public:
   SimulcastDemux(int rid_extension_id, std::vector<std::string> offered_rids,

@@ -93,7 +93,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | Arranque | Lee `Settings` y `TriggerSettings`, conecta Redis, S3 y PostgreSQL (`autocommit`), instala SIGTERM/SIGINT y lanza el consumidor | `src/media_worker/__main__.py` |
 | Configuración del núcleo | `DATABASE_URL` y credenciales S3 obligatorias; sin secretos por defecto (`ConfigError` → salida 2) | `src/media_worker/config.py` |
-| Consumidor | `XGROUP CREATE ... MKSTREAM`, limpia consumidores fantasma, recupera pendientes propios y reclama los huérfanos (`XAUTOCLAIM`), `XREADGROUP` de un evento por lectura (Competing Consumers, ADR 0033), `XACK` tras procesar, hasta 3 intentos por evento | `src/media_worker/consumer.py` |
+| Consumidor | `XGROUP CREATE ... MKSTREAM`, limpia consumidores fantasma, recupera pendientes propios y reclama los huérfanos (`XAUTOCLAIM`), `XREADGROUP` de un evento por lectura (Competing Consumers, ADR 0034), `XACK` tras procesar, hasta 3 intentos por evento | `src/media_worker/consumer.py` |
 | Adaptador de la subida | Filtra eventos que no procesan nada, comprueba la extensión antes de descargar, descarga a un temporal, llama al pipeline y publica la analítica | `src/media_worker/jobs.py` |
 | Pipeline | Orquesta `processing → ready \| failed`; publica solo si todo el preprocesamiento salió bien | `src/media_worker/pipeline.py` |
 | Inspección | Una sola llamada a `ffprobe` (`format=duration:stream=height` del primer vídeo) | `src/media_worker/probe.py` |
@@ -322,7 +322,7 @@ Disparador (`__main__.TriggerSettings`, aparte porque el núcleo no conoce Redis
 | `MEDIA_WORKER_CONSUMER` | nombre del host (estable por réplica: al reiniciar recupera sus pendientes) |
 | `MEDIA_WORKER_COUNT` | `1` (eventos por `XREADGROUP`; entero ≥ 1, si no, el proceso sale con 2) |
 
-En `docker-compose.yml` el servicio `media-worker` corre con `deploy.replicas: ${MEDIA_WORKER_REPLICAS:-2}` (sin `container_name`; ADR 0033) y recibe `DATABASE_URL`, `REDIS_URL`, `S3_ENDPOINT_URL=http://minio:9000`, las credenciales de MinIO del `.env` raíz, `MINIO_BUCKET` y `MEDIA_WORKER_COUNT`. Cada réplica usa su hostname como consumidor. No expone puertos: solo consume el stream. Arranca cuando PostgreSQL y Redis están sanos y `minio-init` creó el bucket.
+En `docker-compose.yml` el servicio `media-worker` corre con `deploy.replicas: ${MEDIA_WORKER_REPLICAS:-2}` (sin `container_name`; ADR 0034) y recibe `DATABASE_URL`, `REDIS_URL`, `S3_ENDPOINT_URL=http://minio:9000`, las credenciales de MinIO del `.env` raíz, `MINIO_BUCKET` y `MEDIA_WORKER_COUNT`. Cada réplica usa su hostname como consumidor. No expone puertos: solo consume el stream. Arranca cuando PostgreSQL y Redis están sanos y `minio-init` creó el bucket.
 
 ## 6. Ejecutar y probar
 

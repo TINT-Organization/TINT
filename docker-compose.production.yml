@@ -36,7 +36,8 @@ services:
   voice-core:
     ports: !reset []
 
-  postgres:
+  # ADR 0035: los nodos de PostgreSQL no publican nada; pg-router tampoco en producción.
+  pg-router:
     ports: !reset []
 
   redis:

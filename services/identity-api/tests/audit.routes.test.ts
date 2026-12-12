@@ -71,6 +71,7 @@ import { startEvent } from '../src/modules/eventStart/eventStart.service.js';
 import { create as createInvitation, findByCode } from '../src/modules/invitations/invitations.repo.js';
 import { findByJti, listByRoomAndSub } from '../src/modules/guests/guestSessions.repo.js';
 import { create as createBan, removeById as removeBan } from '../src/modules/bans/roomBans.repo.js';
+import { resetBreakers } from '../src/resilience/breakers.js';
 
 const ROOM_ID = '3d97d007-29c0-4cec-bb61-cb37683c3256';
 const JTI = '33333333-3333-4333-8333-333333333333';
@@ -318,6 +319,10 @@ describe('un fallo de Redis no cambia la respuesta', () => {
       vi.spyOn(logger, 'error').mockImplementation(() => {});
       arrange();
       for (const c of cases) {
+        // Con XADD fallando en cada acción, el circuito de Redis se abriría tras unos cuantos fallos
+        // (ADR 0038), que es lo esperado con Redis caído. Aquí se aísla cada acción para comprobar
+        // solo que el evento de la bitácora no cambia su respuesta.
+        resetBreakers();
         c.arrange();
         const res = await c.send();
         expect(res.status, c.name).toBe(c.status);

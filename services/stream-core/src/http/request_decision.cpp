@@ -98,19 +98,21 @@ Problem bad_sdp(std::string message) { return {400, "INVALID_SDP", std::move(mes
 
 bool sends(sdp::Direction d) { return d == sdp::Direction::SendOnly || d == sdp::Direction::SendRecv; }
 
-// Oferta WHIP de vídeo: una sola pista VP8 con simulcast por rid + DataChannel (ADR 0018).
+// Oferta WHIP de vídeo: una sola pista VP8 (ADR 0018). Con a=rid es simulcast de 1 a 3 capas; sin
+// a=rid es una sola capa, la de los clientes WHIP externos como el adaptador de OBS (ADR 0039). El
+// DataChannel es opcional: sin él, el host solo pierde los avisos (stream_state, host_stats, scene).
 std::optional<Problem> check_whip_video(const sdp::Offer& offer) {
   const auto* video = offer.first("video");
   if (!video || offer.count("video") != 1 || offer.count("audio") != 0)
     return bad_sdp("La oferta de vídeo debe tener exactamente una sección m=video y ninguna de audio.");
   if (!video->payload_type_of("vp8")) return bad_sdp("El vídeo debe ofrecer el códec VP8.");
   if (!sends(video->direction)) return bad_sdp("La sección de vídeo debe ser sendonly.");
-  if (video->send_rids.empty() || video->send_rids.size() > 3 ||
-      !video->extmaps.contains(std::string(sdp::kRidExtension)))
+  if (!video->send_rids.empty() &&
+      (video->send_rids.size() > 3 || !video->extmaps.contains(std::string(sdp::kRidExtension))))
     return bad_sdp(
         "El vídeo debe publicarse con simulcast (1 a 3 a=rid ... send y la extensión rtp-stream-id).");
-  if (offer.count("application") != 1)
-    return Problem{400, "DATACHANNEL_REQUIRED", "La oferta debe incluir un DataChannel (m=application)."};
+  if (offer.count("application") > 1)
+    return bad_sdp("La oferta admite como mucho un DataChannel (m=application).");
   return std::nullopt;
 }
 

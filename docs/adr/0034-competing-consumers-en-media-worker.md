@@ -1,4 +1,4 @@
-# ADR 0033 — Competing Consumers en media-worker: 2 réplicas y un evento por lectura
+# ADR 0034 — Competing Consumers en media-worker: 2 réplicas y un evento por lectura
 
 | Campo | Valor |
 | :--- | :--- |

@@ -30,6 +30,12 @@ std::optional<int> SimulcastDemux::layer_of(rtp::ByteView packet, const rtp::Rtp
   int layer;
   if (auto known = layer_by_ssrc_.find(view.ssrc); known != layer_by_ssrc_.end()) {
     layer = known->second;
+  } else if (offered_rids_.empty()) {
+    // Sin simulcast (ADR 0039): el primer SSRC es la única capa; otro SSRC (p. ej. RTX) se descarta.
+    if (ssrc_by_layer_[0].load() != 0 && seen_[0].load()) return std::nullopt;
+    layer = 0;
+    layer_by_ssrc_[view.ssrc] = layer;
+    ssrc_by_layer_[layer].store(view.ssrc);
   } else {
     auto rid = rtp::find_extension(packet, view, rid_extension_id_);
     if (!rid) return std::nullopt;
