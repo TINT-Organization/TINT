@@ -166,6 +166,31 @@ class SyncRedisFailoverTests(unittest.TestCase):
         self.assertIsNone(failover.redis_primary_container("172.19.0.9", containers))
 
 
+class SyncFailoverTargetTests(unittest.TestCase):
+    """R3 por la entrada real: con P1 (ADR 0033) sync-core tiene réplicas y no publica puerto."""
+
+    def test_gateway_is_the_default_and_goes_through_tls_with_the_server_ip(self):
+        base_url, script, extra = failover.sync_failover_target("gateway", "192.168.1.7", 8443)
+
+        self.assertEqual(base_url, "wss://localhost:8443")
+        self.assertEqual(script, "bench/k6/sync_failover-gateway.js")
+        self.assertEqual(extra, {"SERVER_IP": "192.168.1.7"})
+
+    def test_direct_keeps_the_plain_websocket_to_one_instance(self):
+        base_url, script, extra = failover.sync_failover_target("direct", "127.0.0.1", 8083)
+
+        self.assertEqual(base_url, "ws://127.0.0.1:8083")
+        self.assertEqual(script, "bench/k6/sync_failover.js")
+        self.assertEqual(extra, {})
+
+    def test_gateway_wrapper_reuses_the_script_and_accepts_the_bench_certificate(self):
+        wrapper = (ROOT / "bench" / "k6" / "sync_failover-gateway.js").read_text(encoding="utf-8")
+
+        self.assertIn("from './sync_failover.js'", wrapper)
+        self.assertIn("insecureSkipTLSVerify: true", wrapper)
+        self.assertIn("localhost: __ENV.SERVER_IP", wrapper)
+
+
 class SyncRecoveryWindowTests(unittest.TestCase):
     """Ventana de recuperación a partir de la actividad por segundo del Canal Sync en k6.
 
