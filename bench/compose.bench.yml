@@ -11,6 +11,15 @@ services:
   gateway:
     container_name: !reset null
     image: tint-monorepo-gateway:${BENCH_IMAGE_TAG:-latest}
+  consul:
+    container_name: !reset null
+    image: tint-monorepo-consul:${BENCH_IMAGE_TAG:-latest}
+  consul-init:
+    container_name: !reset null
+    image: tint-monorepo-consul-init:${BENCH_IMAGE_TAG:-latest}
+  registrar:
+    container_name: !reset null
+    image: tint-monorepo-registrar:${BENCH_IMAGE_TAG:-latest}
   web:
     container_name: !reset null
     image: tint-monorepo-web:${BENCH_IMAGE_TAG:-latest}

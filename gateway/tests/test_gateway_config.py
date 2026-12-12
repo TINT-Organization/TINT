@@ -30,9 +30,11 @@ class GatewayConfigTests(unittest.TestCase):
 
         self.assertIn("path /api/* /ws/*", caddyfile)
         self.assertIn("not path /api/v1/healthz /api/v1/invitations/claim", caddyfile)
-        # identity-api con réplicas (ADR 0032): forward_auth y la ruta usan el upstream balanceado.
+        # identity-api con réplicas (ADR 0032): forward_auth y la ruta usan el upstream balanceado;
+        # sus instancias salen del registro y el nombre de Docker queda de respaldo (ADR 0036).
         self.assertIn("forward_auth @protected {", caddyfile)
-        self.assertIn("dynamic a {$IDENTITY_API_HOST:identity-api} {$IDENTITY_API_PORT:8081}", caddyfile)
+        self.assertIn("to {$IDENTITY_API_HOST:identity-api}:{$IDENTITY_API_PORT:8081}", caddyfile)
+        self.assertIn("import discovered identity-api", caddyfile)
         self.assertIn("uri /api/v1/internal/auth/check", caddyfile)
         self.assertIn("copy_headers X-User-Id X-User-Sub X-User-Role X-User-Room-Id X-User-Nick", caddyfile)
         self.assertIn("import service_timeout", caddyfile)

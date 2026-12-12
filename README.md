@@ -389,7 +389,7 @@ Una vez finalizado el arranque (típicamente 2–4 minutos):
   ```bash
   docker compose ps
   ```
-  *Todos los servicios (`tint-gateway`, `tint-web`, `tint-identity-api`, `tint-sync-core`, `tint-social-core`, `tint-analytics`, las 2 réplicas de `media-worker` (`tint-media-worker-1` y `-2`), `tint-voice-core`, `tint-stream-core`, `tint-coturn`, `tint-postgres`, `tint-redis`, `tint-mongodb`, `tint-minio`, `tint-firebase-auth-emulator`) deben figurar en estado `Up` y `healthy`.*
+  *Todos los servicios (`tint-gateway`, `tint-web`, `tint-identity-api`, `tint-sync-core`, `tint-social-core`, `tint-analytics`, las 2 réplicas de `media-worker` (`tint-media-worker-1` y `-2`), `tint-voice-core`, `tint-stream-core`, `tint-coturn`, `tint-postgres`, `tint-redis`, `tint-mongodb`, `tint-minio`, `tint-consul`, `tint-registrar`, `tint-firebase-auth-emulator`) deben figurar en estado `Up` y `healthy`.*
 
 - **Sonda de salud HTTP (Liveness)**:
   ```bash
@@ -406,17 +406,18 @@ Una vez finalizado el arranque (típicamente 2–4 minutos):
     - [`/analitica`](https://localhost/analitica): Panel de KPIs y telemetría de salas.
   - **Login del host sin Firebase real**: en [`/login`](https://localhost/login), *Continuar con Google* abre el popup del **Firebase Auth Emulator** (`http://localhost:9099`, proyecto `demo-tint`): *Add new account* → *Auto-generate user information* → *Sign in*. Solo desarrollo: sus tokens no llevan firma y producción no lo arranca ([ADR 0024](docs/adr/0024-login-local-con-firebase-auth-emulator.md)).
 
+- **Registro de servicios** (ADR 0036): la UI de Consul ([`127.0.0.1:8500`](http://127.0.0.1:8500), con `CONSUL_MANAGEMENT_TOKEN`) muestra cada réplica y su salud. `make e2e-discovery` (opcional, ~10 min) mide altas y caídas en un stack aislado.
+
 - **Prueba de punta a punta con navegador real** (opcional, unos 6 min): `make e2e-system`. Abre Chromium por `https://localhost`, inicia sesión con el emulador y recorre dos flujos. En la watch party: subida de vídeo, invitada por link, reproducción sincronizada, chat, encuesta, trivia y KPIs. En la transmisión en vivo: pantalla del host, invitada viéndola, chat, encuesta, trivia, voz en escenario y fin del evento. Con `OUT=/ruta make e2e-system` guarda una captura de cada paso.
 
-- **Si ya tenías un `.env`** de una versión anterior: `make env-sync` no modifica valores existentes, salvo `JWT_SECRET`, `TURN_SECRET` e `INTERNAL_API_SECRET` si aún tienen el valor de ejemplo (`*change-in-prod*`): los reemplaza por secretos aleatorios, porque `env-check` y los servicios ya no arrancan con ellos (ADR 0030). Añade `,localhost` a `SYNC_ALLOWED_ORIGINS`, `SOCIAL_ALLOWED_ORIGINS` y `VOICE_ALLOWED_ORIGINS`, y define `MINIO_CORS_ALLOW_ORIGIN=https://localhost,http://localhost:5173`. Si falta alguno, por `https://localhost` la voz se queda en "Reconectando…" o la subida de vídeos falla por CORS.
+- **Si ya tenías un `.env`** de una versión anterior: `make env-sync` no modifica valores existentes, salvo `JWT_SECRET`, `TURN_SECRET` e `INTERNAL_API_SECRET` si aún tienen el valor de ejemplo (`*change-in-prod*`): los reemplaza por secretos aleatorios, porque `env-check` y los servicios ya no arrancan con ellos (ADR 0030). También añade los tokens de Consul (`CONSUL_*_TOKEN`, ADR 0036). Añade `,localhost` a `SYNC_ALLOWED_ORIGINS`, `SOCIAL_ALLOWED_ORIGINS` y `VOICE_ALLOWED_ORIGINS`, y define `MINIO_CORS_ALLOW_ORIGIN=https://localhost,http://localhost:5173`. Si falta alguno, por `https://localhost` la voz se queda en "Reconectando…" o la subida de vídeos falla por CORS.
 
-- **Hot Spare de PostgreSQL** (escenario R1, [ADR 0035](docs/adr/0035-hot-spare-de-postgresql.md)): la base son dos nodos (`postgres` y `postgres-replica`, standby síncrono) detrás de `pg-router` (`127.0.0.1:5432` en desarrollo). Si se pierde el primario, `pg-sentinel` promueve el standby en unos 4 s sin perder filas confirmadas.
+- **Hot Spare de PostgreSQL** (R1, [ADR 0035](docs/adr/0035-hot-spare-de-postgresql.md)): dos nodos (`postgres` y `postgres-replica`, standby síncrono) tras `pg-router` (`127.0.0.1:5432`). Si cae el primario, `pg-sentinel` promueve el standby en ~4 s sin perder filas confirmadas.
   ```bash
-  make smoke-replication            # proyecto aislado: nodo perdido y caída con reinicio (RTO ≤ 10 s, RPO = 0)
-  make failover-db STIMULUS=lost    # la misma medición contra tu stack (mata el primario actual)
-  make db-rejoin NODE=postgres      # después: vuelve a unir el nodo viejo como standby (pg_rewind)
+  make smoke-replication            # proyecto aislado (RTO ≤ 10 s, RPO = 0)
+  make failover-db STIMULUS=lost    # lo mismo contra tu stack
+  make db-rejoin NODE=postgres      # reincorpora el nodo viejo como standby
   ```
-  Estado del centinela: `docker compose exec pg-sentinel python -c "import urllib.request;print(urllib.request.urlopen('http://127.0.0.1:8090/healthz').read().decode())"`.
 
 ### 4. Apagado y reinicio
 ```bash
@@ -431,9 +432,10 @@ docker compose down -v && docker compose up -d
 | Error o síntoma | Causa probable | Solución inmediata |
 | :--- | :--- | :--- |
 | `Missing required variables in .env` | No se creó `.env`, una variable requerida quedó vacía o un `git pull` trajo variables nuevas. | Ejecutar `make env-sync` (añade solo las que faltan y genera los secretos al azar). `env-check` valida los secretos antes de levantar el stack. |
-| `bind: address already in use` (`80`, `443`, `5432`, `6379`, `27017`) | Conflicto con un servicio local (Apache, Nginx, PostgreSQL, Redis o MongoDB nativos). | Detener el servicio en conflicto o cambiar puertos en `.env` (ej. `GATEWAY_HTTP_PORT=8080`, `GATEWAY_HTTPS_PORT=8443`). |
+| `Invalid Consul tokens in .env` | Un token de Consul vacío, que no es UUID o repetido en dos roles. | `make env-sync` añade los que falten; en producción, uno distinto por rol con `uuidgen`. |
+| `bind: address already in use` (`80`, `443`, `5432`, `6379`, `8500`, `27017`) | Conflicto con un servicio local (Apache, Nginx, PostgreSQL, Redis o MongoDB nativos). | Detener el servicio en conflicto o cambiar puertos en `.env` (ej. `GATEWAY_HTTP_PORT=8080`, `GATEWAY_HTTPS_PORT=8443`). |
 | Advertencia de certificado SSL no seguro en `https://localhost` | Caddy genera certificados TLS autofirmados locales para desarrollo. | En el navegador, pulsar **Avanzado** → **Continuar a localhost (no seguro)**, o acceder directamente vía `http://localhost:5173`. |
-| Los servicios no arrancan esperando `tint-pg-router`, o escriben con error de solo lectura | No hay primario elegido: los dos nodos caídos, o el nodo que quedó es un primario viejo aislado (*fenced*) tras una conmutación. | `docker compose logs pg-sentinel`. Si un nodo quedó aislado o detenido: `make db-rejoin NODE=<nodo>` (ADR 0035). |
+| Los servicios esperan a `tint-pg-router` o fallan por solo lectura | No hay primario: los dos nodos caídos o queda solo un primario viejo aislado (*fenced*). | `docker compose logs pg-sentinel`; luego `make db-rejoin NODE=<nodo>` (ADR 0035). |
 | Docker daemon no responde o falla por memoria | Docker Desktop está detenido o tiene asignado < 4 GB de RAM. | Iniciar Docker Desktop y en *Settings* → *Resources* asignar al menos 4 GB de memoria y 2 CPUs. |
 | `tint-identity-api` reinicia con `FIREBASE_AUTH_EMULATOR_HOST no se permite…` o `env-check` pide `demo-*` | Emulador activo con `NODE_ENV=production` o un `FIREBASE_PROJECT_ID` real. | En local deja `FIREBASE_PROJECT_ID=demo-tint`; para Firebase real vacía `FIREBASE_AUTH_EMULATOR_HOST` y `VITE_FIREBASE_AUTH_EMULATOR_URL` y reconstruye la web. |
 | Advertencia sobre `coturn` en Windows o macOS | `coturn` utiliza `network_mode: host` diseñado para Linux. | En Docker Desktop opera sobre la VM local (`localhost:3478`). La señalización WebSocket y la interfaz web funcionan sin cambios. |
@@ -478,6 +480,7 @@ Para depuración y arquitectura de red, la siguiente tabla resume los puertos y 
 | PostgreSQL | `localhost:5432` |
 | Redis | `localhost:6379` |
 | MinIO API / Consola | `localhost:9000` / [`localhost:9001`](http://localhost:9001) |
+| Consul (registro de servicios: API y UI) | [`127.0.0.1:8500`](http://127.0.0.1:8500) con `CONSUL_MANAGEMENT_TOKEN` · solo desarrollo |
 
 El gateway es la única entrada pública de la web, APIs y canales: la SPA usa
 `/api/v1`, `/ws/sync`, `/ws/social` y `/ws/voice` en el mismo origen. Caddy
@@ -494,6 +497,8 @@ docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --bu
 Los puertos directos del Compose base son solo para depuración local. El alcance
 de esta entrada única no incluye las URLs firmadas de MinIO ni el relay TURN.
 
+El gateway enruta solo a las réplicas que el registro (Consul, ADR 0036) da por sanas; si Consul
+no responde por más de 30 s, vuelve a los nombres del DNS de Docker (`*_UPSTREAM`).
 El gateway limita a 5 s la conexión y espera de cabeceras de cada upstream. Si
 identity-api, analytics, sync-core o social-core no están disponibles, o no
 responden dentro de ese límite, devuelve HTTP 503 con el error JSON

@@ -23,8 +23,10 @@ ADR = ROOT / "docs" / "adr" / "0022-secretos-por-variables-de-entorno.md"
 SECRET_ADRS = (
     ADR,
     ROOT / "docs" / "adr" / "0025-metadatos-del-chat-en-mongodb.md",
+    ROOT / "docs" / "adr" / "0036-service-discovery-con-consul.md",
     ROOT / "docs" / "adr" / "0035-hot-spare-de-postgresql.md",
 )
+CONSUL_TOKENS = ("CONSUL_MANAGEMENT_TOKEN", "CONSUL_REGISTRAR_TOKEN", "CONSUL_GATEWAY_TOKEN")
 
 REQUIRED_SECRETS = (
     "POSTGRES_PASSWORD",
@@ -36,6 +38,7 @@ REQUIRED_SECRETS = (
     "INTERNAL_API_SECRET",
     "MONGO_APP_PASSWORD",
     "CHAT_META_PEPPER",
+    *CONSUL_TOKENS,
     "REPLICATION_PASSWORD",
 )
 
@@ -49,6 +52,9 @@ DOCKERFILES = [
     ROOT / "services" / "media-worker" / "Dockerfile",
     ROOT / "services" / "voice-core" / "Dockerfile",
     ROOT / "services" / "stream-core" / "Dockerfile",
+    ROOT / "gateway" / "Dockerfile",
+    ROOT / "discovery" / "consul" / "Dockerfile",
+    ROOT / "discovery" / "registrar" / "Dockerfile",
     ROOT / "services" / "pg-sentinel" / "Dockerfile",
     ROOT / "pg-router" / "Dockerfile",
 ]
@@ -106,6 +112,7 @@ class SecretsContractTests(unittest.TestCase):
             "INTERNAL_API_SECRET",
             "MONGO_APP_PASSWORD",
             "CHAT_META_PEPPER",
+            *CONSUL_TOKENS,
             "REPLICATION_PASSWORD",
         ):
             pattern = rf"\$\{{{secret}:-[^}}]*\}}"
@@ -126,6 +133,7 @@ class SecretsContractTests(unittest.TestCase):
             "MONGO_ROOT_PASSWORD",
             "MONGO_APP_PASSWORD",
             "CHAT_META_PEPPER",
+            *CONSUL_TOKENS,
         )
         for dockerfile in DOCKERFILES:
             self.assertTrue(dockerfile.exists(), f"No existe {dockerfile}")

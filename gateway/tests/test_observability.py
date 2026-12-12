@@ -35,6 +35,8 @@ LONG_RUNNING = {
     "stream-core",
     "coturn",
     "firebase-auth-emulator",
+    "consul",
+    "registrar",
     # Hot Spare de PostgreSQL (ADR 0035).
     "postgres-replica",
     "pg-router",
@@ -64,6 +66,7 @@ DOCKERFILES = {
     "media-worker": ROOT / "services" / "media-worker" / "Dockerfile",
     "voice-core": ROOT / "services" / "voice-core" / "Dockerfile",
     "stream-core": ROOT / "services" / "stream-core" / "Dockerfile",
+    "registrar": ROOT / "discovery" / "registrar" / "Dockerfile",
 }
 
 

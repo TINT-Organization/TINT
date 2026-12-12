@@ -103,6 +103,12 @@ HEALTHZ_PROBES: dict[str, dict[str, str | list[str]]] = {
         "cmd": ["curl", "-fs", "http://localhost:8086/healthz"],
         "service": "stream-core",
     },
+    # Registrador (ADR 0036): imagen scratch sin shell ni wget; el binario consulta su /healthz.
+    "registrar": {
+        "container": "tint-registrar",
+        "cmd": ["/registrar", "-healthcheck"],
+        "service": "registrar",
+    },
 }
 
 DATASTORES = {
@@ -110,6 +116,11 @@ DATASTORES = {
     "redis": "tint-redis",
     "minio": "tint-minio",
     "mongodb": "tint-mongodb",
+}
+
+# Sin /healthz propio: basta con el estado del healthcheck de Compose (Consul tiene líder).
+DOCKER_HEALTH_ONLY = {
+    "consul": "tint-consul",
 }
 
 APP_SERVICES = {
@@ -121,6 +132,7 @@ APP_SERVICES = {
     "media-worker",
     "voice-core",
     "stream-core",
+    "registrar",
 }
 
 REQUIRED_LOG_FIELDS = {"timestamp", "level", "service", "message"}
@@ -191,8 +203,8 @@ def verify_ac1_healthz(target_services: set[str]) -> list[str]:
     print("\n--- Verificando AC1: Sondas de salud (/healthz) ---")
 
     for svc in sorted(target_services):
-        if svc in DATASTORES:
-            container = DATASTORES[svc]
+        if svc in DATASTORES or svc in DOCKER_HEALTH_ONLY:
+            container = DATASTORES.get(svc) or DOCKER_HEALTH_ONLY[svc]
             status = docker_inspect_health(container)
             if status != "healthy":
                 errors.append(f"Datastore {svc} ({container}) no está healthy (estado: {status})")
@@ -366,7 +378,7 @@ def main() -> int:
     if args.services:
         target_services = {s.strip() for s in args.services.split(",") if s.strip()}
     else:
-        target_services = set(HEALTHZ_PROBES.keys()) | set(DATASTORES.keys())
+        target_services = set(HEALTHZ_PROBES.keys()) | set(DATASTORES.keys()) | set(DOCKER_HEALTH_ONLY.keys())
         if platform.system() == "Linux":
             target_services.add("coturn")
 
