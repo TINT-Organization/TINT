@@ -28,6 +28,8 @@ from audit_log.logging_config import LogLevelError, install_logging
 logger = logging.getLogger("audit_log")
 
 SHUTDOWN_TIMEOUT_S = 10.0
+# Cada cuánto el hilo principal comprueba que el consumidor sigue vivo.
+WORKER_CHECK_S = 1.0
 
 
 def install_signal_handlers(stop: threading.Event) -> None:
@@ -41,6 +43,7 @@ def main(
     connect=psycopg.connect,
     redis_factory=redis.Redis.from_url,
     server_factory=create_server,
+    consumer_factory=StreamConsumer,
 ) -> int:
     env = os.environ if env is None else env
     try:
@@ -68,7 +71,7 @@ def main(
         install_signal_handlers(stop)
 
     store = AuditStore(connect_db)
-    consumer = StreamConsumer(
+    consumer = consumer_factory(
         redis_factory(settings.redis_url, decode_responses=True), store, settings.consumer
     )
     server = server_factory("0.0.0.0", settings.port)
@@ -78,13 +81,21 @@ def main(
     health.start()
     logger.info("audit-log consumiendo %s; /healthz en :%d", STREAM_KEY, settings.port)
 
-    stop.wait()
+    # Sin consumidor la bitácora no registra nada aunque /healthz responda. Si el hilo muere por
+    # algo inesperado, se sale con 1 y `restart: unless-stopped` levanta el contenedor de nuevo
+    # (Docker no reinicia un contenedor solo por estar unhealthy).
+    code = 0
+    while not stop.wait(WORKER_CHECK_S):
+        if not worker.is_alive():
+            logger.error("el consumidor de audit:events se detuvo; se reinicia el servicio")
+            code = 1
+            break
     logger.info("apagando audit-log")
     server.shutdown()
     server.server_close()
     worker.join(SHUTDOWN_TIMEOUT_S)
     store.close()
-    return 0
+    return code
 
 
 if __name__ == "__main__":  # pragma: no cover
