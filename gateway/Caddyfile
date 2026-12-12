@@ -23,12 +23,24 @@
     unhealthy_status 502 503 504
 }
 
-# identity-api con réplicas (ADR 0032): Docker DNS devuelve una IP por réplica; Caddy las reparte
-# por menor número de conexiones y, si una falla, reintenta la petición en otra durante 8 s.
-(identity_upstream) {
-    dynamic a {$IDENTITY_API_HOST:identity-api} {$IDENTITY_API_PORT:8081} {
-        refresh 5s
+# Descubrimiento de servicios (ADR 0036, R2): las instancias de cada servicio salen del registro
+# (Consul) y solo las que pasan su chequeo de salud reciben tráfico. El plugin (gateway/consul) sigue
+# a Consul con consultas bloqueantes: una réplica nueva o caída llega a Caddy en cuanto Consul la ve,
+# sin recargar la configuración (una recarga cerraría los WebSockets). El token es de solo lectura.
+# Respaldo: si Consul no responde por más de 30 s (max_stale) o el servicio no tiene instancias
+# sanas, Caddy usa el upstream estático de la ruta (su nombre en el DNS de Docker, como antes).
+(discovered) {
+    dynamic consul {args[0]} {
+        address {$CONSUL_HTTP_ADDR:http://consul:8500}
+        token {env.CONSUL_HTTP_TOKEN}
     }
+}
+
+# identity-api con réplicas (ADR 0032): las instancias sanas salen del registro (ADR 0036); Caddy
+# las reparte por menor número de conexiones y, si una falla, reintenta la petición en otra durante 8 s.
+(identity_upstream) {
+    to {$IDENTITY_API_HOST:identity-api}:{$IDENTITY_API_PORT:8081}
+    import discovered identity-api
     lb_policy least_conn
     # Mayor que response_header_timeout (5 s): un GET que se cuelga en una réplica que se apaga
     # aún tiene tiempo de reintentarse en otra (medido: sin esto, 1 de 400 peticiones daba 503).
@@ -52,6 +64,9 @@ http://:8080 {
         level {$GATEWAY_LOG_LEVEL:INFO}
     }
     log_append correlation_id {http.request.header.X-Correlation-ID}
+    # Réplica que atendió la petición (ADR 0036): muestra en el log de acceso a qué instancia del
+    # registro fue cada petición. Se evalúa al volver del proxy.
+    log_append upstream {http.reverse_proxy.upstream.hostport}
 
     # HSTS y las cabeceras de seguridad del navegador las pone nginx en el borde (ADR 0029,
     # ADR 0028, ADR 0031); aquí solo se oculta el servidor para no duplicar cabeceras.
@@ -146,6 +161,7 @@ http://:8080 {
 
     @analytics path_regexp analytics ^/api/v1/rooms/[^/]+/(kpis|reactions/heatmap|timeline)$
     reverse_proxy @analytics {$ANALYTICS_UPSTREAM:analytics:8084} {
+        import discovered analytics
         import service_timeout
     }
 
@@ -166,17 +182,20 @@ http://:8080 {
         not path /api/v1/stream/ingest/*
     }
     reverse_proxy @stream_api {$STREAM_CORE_UPSTREAM:stream-core:8086} {
+        import discovered stream-core
         import service_timeout
     }
 
     @voice_api path /api/v1/voice/*
     reverse_proxy @voice_api {$VOICE_CORE_UPSTREAM:voice-core:8085} {
+        import discovered voice-core
         import service_timeout
     }
 
     # Historial de chat por REST para el host (HU-LIVE-09 AC3, ADR 0019).
     @social_api path /api/v1/social/*
     reverse_proxy @social_api {$SOCIAL_CORE_UPSTREAM:social-core:8082} {
+        import discovered social-core
         import service_timeout
     }
 
@@ -187,19 +206,24 @@ http://:8080 {
 
     @sync path /ws/sync /ws/sync/*
     reverse_proxy @sync {$SYNC_CORE_UPSTREAM:sync-core:8080} {
+        import discovered sync-core
         import service_timeout
     }
 
     @social path /ws/social /ws/social/*
     reverse_proxy @social {$SOCIAL_CORE_UPSTREAM:social-core:8082} {
+        import discovered social-core
         import service_timeout
     }
 
     @voice path /ws/voice /ws/voice/*
     reverse_proxy @voice {$VOICE_CORE_UPSTREAM:voice-core:8085} {
+        import discovered voice-core
         import service_timeout
     }
 
     @frontend not path /api/* /ws/*
-    reverse_proxy @frontend web:5173
+    reverse_proxy @frontend web:5173 {
+        import discovered web
+    }
 }

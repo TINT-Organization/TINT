@@ -384,7 +384,7 @@ Una vez finalizado el arranque (típicamente 2–4 minutos):
   ```bash
   docker compose ps
   ```
-  *Todos los servicios (`tint-gateway`, `tint-web`, `tint-identity-api`, `tint-sync-core`, `tint-social-core`, `tint-analytics`, `tint-media-worker`, `tint-voice-core`, `tint-stream-core`, `tint-coturn`, `tint-postgres`, `tint-redis`, `tint-mongodb`, `tint-minio`, `tint-firebase-auth-emulator`) deben figurar en estado `Up` y `healthy`.*
+  *Todos los servicios (`tint-gateway`, `tint-web`, `tint-identity-api`, `tint-sync-core`, `tint-social-core`, `tint-analytics`, `tint-media-worker`, `tint-voice-core`, `tint-stream-core`, `tint-coturn`, `tint-postgres`, `tint-redis`, `tint-mongodb`, `tint-minio`, `tint-consul`, `tint-registrar`, `tint-firebase-auth-emulator`) deben figurar en estado `Up` y `healthy`.*
 
 - **Sonda de salud HTTP (Liveness)**:
   ```bash
@@ -401,9 +401,11 @@ Una vez finalizado el arranque (típicamente 2–4 minutos):
     - [`/analitica`](https://localhost/analitica): Panel de KPIs y telemetría de salas.
   - **Login del host sin Firebase real**: en [`/login`](https://localhost/login), *Continuar con Google* abre el popup del **Firebase Auth Emulator** (`http://localhost:9099`, proyecto `demo-tint`): *Add new account* → *Auto-generate user information* → *Sign in*. Solo desarrollo: sus tokens no llevan firma y producción no lo arranca ([ADR 0024](docs/adr/0024-login-local-con-firebase-auth-emulator.md)).
 
+- **Registro de servicios** (ADR 0036): la UI de Consul en [`http://127.0.0.1:8500`](http://127.0.0.1:8500) (entra con `CONSUL_MANAGEMENT_TOKEN` de tu `.env`) muestra cada réplica y su chequeo de salud. `make e2e-discovery` (opcional, unos 10 min) mide en un stack aislado cuánto tarda una réplica nueva en recibir tráfico y una caída en salir.
+
 - **Prueba de punta a punta con navegador real** (opcional, unos 6 min): `make e2e-system`. Abre Chromium por `https://localhost`, inicia sesión con el emulador y recorre dos flujos. En la watch party: subida de vídeo, invitada por link, reproducción sincronizada, chat, encuesta, trivia y KPIs. En la transmisión en vivo: pantalla del host, invitada viéndola, chat, encuesta, trivia, voz en escenario y fin del evento. Con `OUT=/ruta make e2e-system` guarda una captura de cada paso.
 
-- **Si ya tenías un `.env`** de una versión anterior: `make env-sync` no modifica valores existentes, salvo `JWT_SECRET`, `TURN_SECRET` e `INTERNAL_API_SECRET` si aún tienen el valor de ejemplo (`*change-in-prod*`): los reemplaza por secretos aleatorios, porque `env-check` y los servicios ya no arrancan con ellos (ADR 0030). Añade `,localhost` a `SYNC_ALLOWED_ORIGINS`, `SOCIAL_ALLOWED_ORIGINS` y `VOICE_ALLOWED_ORIGINS`, y define `MINIO_CORS_ALLOW_ORIGIN=https://localhost,http://localhost:5173`. Si falta alguno, por `https://localhost` la voz se queda en "Reconectando…" o la subida de vídeos falla por CORS.
+- **Si ya tenías un `.env`** de una versión anterior: `make env-sync` no modifica valores existentes, salvo `JWT_SECRET`, `TURN_SECRET` e `INTERNAL_API_SECRET` si aún tienen el valor de ejemplo (`*change-in-prod*`): los reemplaza por secretos aleatorios, porque `env-check` y los servicios ya no arrancan con ellos (ADR 0030). También añade los tokens de Consul (`CONSUL_*_TOKEN`, ADR 0036). Añade `,localhost` a `SYNC_ALLOWED_ORIGINS`, `SOCIAL_ALLOWED_ORIGINS` y `VOICE_ALLOWED_ORIGINS`, y define `MINIO_CORS_ALLOW_ORIGIN=https://localhost,http://localhost:5173`. Si falta alguno, por `https://localhost` la voz se queda en "Reconectando…" o la subida de vídeos falla por CORS.
 
 ### 4. Apagado y reinicio
 ```bash
@@ -418,7 +420,8 @@ docker compose down -v && docker compose up -d
 | Error o síntoma | Causa probable | Solución inmediata |
 | :--- | :--- | :--- |
 | `Missing required variables in .env` | No se creó `.env`, una variable requerida quedó vacía o un `git pull` trajo variables nuevas. | Ejecutar `make env-sync` (añade solo las que faltan y genera los secretos al azar). `env-check` valida los secretos antes de levantar el stack. |
-| `bind: address already in use` (`80`, `443`, `5432`, `6379`, `27017`) | Conflicto con un servicio local (Apache, Nginx, PostgreSQL, Redis o MongoDB nativos). | Detener el servicio en conflicto o cambiar puertos en `.env` (ej. `GATEWAY_HTTP_PORT=8080`, `GATEWAY_HTTPS_PORT=8443`). |
+| `Invalid Consul tokens in .env` | Un token de Consul vacío, que no es UUID o repetido en dos roles. | `make env-sync` añade los que falten; en producción, uno distinto por rol con `uuidgen`. |
+| `bind: address already in use` (`80`, `443`, `5432`, `6379`, `8500`, `27017`) | Conflicto con un servicio local (Apache, Nginx, PostgreSQL, Redis o MongoDB nativos). | Detener el servicio en conflicto o cambiar puertos en `.env` (ej. `GATEWAY_HTTP_PORT=8080`, `GATEWAY_HTTPS_PORT=8443`). |
 | Advertencia de certificado SSL no seguro en `https://localhost` | Caddy genera certificados TLS autofirmados locales para desarrollo. | En el navegador, pulsar **Avanzado** → **Continuar a localhost (no seguro)**, o acceder directamente vía `http://localhost:5173`. |
 | Docker daemon no responde o falla por memoria | Docker Desktop está detenido o tiene asignado < 4 GB de RAM. | Iniciar Docker Desktop y en *Settings* → *Resources* asignar al menos 4 GB de memoria y 2 CPUs. |
 | `tint-identity-api` reinicia con `FIREBASE_AUTH_EMULATOR_HOST no se permite…` o `env-check` pide `demo-*` | Emulador activo con `NODE_ENV=production` o un `FIREBASE_PROJECT_ID` real. | En local deja `FIREBASE_PROJECT_ID=demo-tint`; para Firebase real vacía `FIREBASE_AUTH_EMULATOR_HOST` y `VITE_FIREBASE_AUTH_EMULATOR_URL` y reconstruye la web. |
@@ -464,6 +467,7 @@ Para depuración y arquitectura de red, la siguiente tabla resume los puertos y 
 | PostgreSQL | `localhost:5432` |
 | Redis | `localhost:6379` |
 | MinIO API / Consola | `localhost:9000` / [`localhost:9001`](http://localhost:9001) |
+| Consul (registro de servicios: API y UI) | [`127.0.0.1:8500`](http://127.0.0.1:8500) con `CONSUL_MANAGEMENT_TOKEN` · solo desarrollo |
 
 El gateway es la única entrada pública de la web, APIs y canales: la SPA usa
 `/api/v1`, `/ws/sync`, `/ws/social` y `/ws/voice` en el mismo origen. Caddy
@@ -480,6 +484,8 @@ docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --bu
 Los puertos directos del Compose base son solo para depuración local. El alcance
 de esta entrada única no incluye las URLs firmadas de MinIO ni el relay TURN.
 
+El gateway enruta solo a las réplicas que el registro (Consul, ADR 0036) da por sanas; si Consul
+no responde por más de 30 s, vuelve a los nombres del DNS de Docker (`*_UPSTREAM`).
 El gateway limita a 5 s la conexión y espera de cabeceras de cada upstream. Si
 identity-api, analytics, sync-core o social-core no están disponibles, o no
 responden dentro de ese límite, devuelve HTTP 503 con el error JSON

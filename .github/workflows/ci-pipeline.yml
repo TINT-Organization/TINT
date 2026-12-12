@@ -23,7 +23,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [sync-core, social-core]
+        # `service` conserva el nombre de los checks; `path` es el módulo. El plugin de Caddy y el
+        # registrador son el descubrimiento de servicios (ADR 0036).
+        include:
+          - service: sync-core
+            path: services/sync-core
+          - service: social-core
+            path: services/social-core
+          - service: gateway-consul
+            path: gateway/consul
+          - service: registrar
+            path: discovery/registrar
     # MongoDB real para las pruebas de los metadatos del chat (social-core, ADR 0025);
     # sin MONGO_TEST_URI esas pruebas se omiten. 7.0 y no 8.0: MongoDB 8.0+ no arranca
     # en el kernel 6.19+ de los runners (SERVER-121912).
@@ -38,13 +48,13 @@ jobs:
       MONGO_TEST_URI: mongodb://localhost:27017
     defaults:
       run:
-        working-directory: services/${{ matrix.service }}
+        working-directory: ${{ matrix.path }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: services/${{ matrix.service }}/go.mod
-          cache-dependency-path: services/${{ matrix.service }}/go.*
+          go-version-file: ${{ matrix.path }}/go.mod
+          cache-dependency-path: ${{ matrix.path }}/go.*
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: go vet
@@ -394,7 +404,7 @@ jobs:
       - name: Smoke test con stack reducido
         run: |
           python3 scripts/observability_smoke.py \
-            --services "postgres,redis,minio,minio-init,analytics,audit-log,media-worker,identity-api,sync-core,social-core,gateway,web" \
+            --services "postgres,redis,minio,minio-init,analytics,audit-log,media-worker,identity-api,sync-core,social-core,consul,consul-init,registrar,gateway,web" \
             --timeout 300
 
   ci-gate:

@@ -40,6 +40,7 @@ Cada ADR de esta carpeta se escribió a partir de evidencia del repositorio (có
 | [0030](0030-tickets-por-servicio-minimo-privilegio.md) | Un ticket por servicio: audiencia propia y mínimo privilegio (Escenario 4) | Aceptada | 2026-11-23 | identity-api, sync, social, voice, stream, analytics, web, Android, infra |
 | [0031](0031-nginx-en-el-borde-y-caddy-como-router.md) | nginx en el borde y Caddy como router interno | Aceptada | 2026-11-23 | Infraestructura, CI |
 | [0032](0032-resiliencia-replicas-y-salud.md) | Resiliencia: réplicas de identity-api, salud y conmutación por error | Aceptada | 2026-11-23 | Infraestructura |
+| [0036](0036-service-discovery-con-consul.md) | Descubrimiento de servicios con Consul (R2) | Propuesta | 2026-12-09 | Infraestructura, CI |
 | [0039](0039-interoperabilidad-whip-externo-con-adaptador.md) | Interoperabilidad: publicar desde OBS con un adaptador WHIP y una capa sin simulcast | Propuesta | 2026-12-09 | stream-core, infraestructura |
 
 ```mermaid
@@ -78,6 +79,8 @@ flowchart LR
     A6 --> A30["0030 un ticket por servicio (Escenario 4)"]
     A29 --> A31["0031 nginx en el borde, Caddy router"]
     A31 --> A32["0032 réplicas, salud y failover"]
+    A32 --> A36["0036 descubrimiento con Consul (R2)"]
+    A27 --> A36
     A18 --> A39["0039 WHIP externo con adaptador (interoperabilidad)"]
 ```
 
@@ -87,7 +90,8 @@ Los números **0033–0039** quedan reservados para las decisiones del Prototipo
 
 | Número | Tema | Rama |
 | :--- | :--- | :--- |
-| 0033–0038 | Reservados para el Prototipo 4 | — |
+| 0033–0035, 0037–0038 | Reservados para el Prototipo 4 | — |
+| 0036 | Service Discovery con Consul (R2) | `feat/infra-service-discovery-consul` |
 | 0039 | Interoperabilidad: WHIP externo (OBS) con adaptador | `feat/interop-whip-obs` |
 
 ## Formato

@@ -19,7 +19,7 @@ CADDYFILE = ROOT / "gateway" / "Caddyfile"
 ADR = ROOT / "docs" / "adr" / "0032-resiliencia-replicas-y-salud.md"
 ADR_INDEX = ROOT / "docs" / "adr" / "README.md"
 
-ONE_SHOT = {"env-check", "minio-init", "mongo-init", "identity-migrate"}
+ONE_SHOT = {"env-check", "minio-init", "mongo-init", "identity-migrate", "consul-init"}
 STORES = {"postgres", "redis", "mongodb", "minio"}
 
 
@@ -65,16 +65,18 @@ class CaddyLoadBalancingTests(unittest.TestCase):
         start = cls.caddyfile.index("(identity_upstream) {")
         cls.snippet = cls.caddyfile[start: cls.caddyfile.index("\n}\n", start)]
 
-    def test_identity_upstream_discovers_every_replica_by_dns(self):
-        self.assertRegex(self.snippet, r"dynamic a \{\$IDENTITY_API_HOST:identity-api\} \{\$IDENTITY_API_PORT:8081\}")
+    def test_identity_upstream_discovers_every_healthy_replica_in_the_registry(self):
+        # ADR 0036: las réplicas sanas salen de Consul; el nombre en el DNS de Docker queda de respaldo.
+        self.assertIn("import discovered identity-api", self.snippet)
+        self.assertRegex(self.snippet, r"to \{\$IDENTITY_API_HOST:identity-api\}:\{\$IDENTITY_API_PORT:8081\}")
 
     def test_identity_upstream_balances_and_retries_on_another_replica(self):
         self.assertIn("lb_policy least_conn", self.snippet)
         self.assertRegex(self.snippet, r"lb_try_duration \d+s")
 
     def test_identity_upstream_has_passive_health_checks(self):
-        # Caddy no corre chequeos activos sobre upstreams dinámicos: los pasivos sacan de rotación
-        # la réplica que falla y lb_try_duration reintenta en otra (la salud activa la da Compose).
+        # Los chequeos activos los corre el registro (Consul sondea cada instancia, ADR 0036); los
+        # pasivos sacan de rotación al instante la réplica que falla y lb_try_duration reintenta en otra.
         self.assertRegex(self.snippet, r"fail_duration \d+s")
         self.assertRegex(self.snippet, r"max_fails \d+")
         self.assertIn("unhealthy_status 5xx", self.snippet)

@@ -20,4 +20,7 @@ regexes = [
   '''dev-secret-change-in-prod''',
   '''dev-turn-secret-change-in-prod''',
   '''dev-internal-secret-change-in-prod''',
+  # Servicio descubierto (ADR 0036, x-discovered-services): "identity-api:8081/api/v1/healthz" parece
+  # `api: <secreto>` a generic-api-key, pero el valor es puerto y ruta de salud.
+  '''^[0-9]{2,5}/[a-z0-9/._-]*healthz$''',
 ]

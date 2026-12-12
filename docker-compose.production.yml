@@ -45,6 +45,11 @@ services:
   mongodb:
     ports: !reset []
 
+  # Registro de servicios (ADR 0036): ni la API ni la UI de Consul se publican; el gateway y el
+  # registrador lo alcanzan por la red app.
+  consul:
+    ports: !reset []
+
   # Escenario 1 (ADR 0031): ni la API ni la consola de MinIO se publican; las URLs firmadas
   # apuntan a https://<host>/tint-media/* y nginx las pasa a MinIO por la red media.
   minio:

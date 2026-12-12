@@ -1,11 +1,12 @@
-GO_SERVICES := services/sync-core services/social-core
+# Módulos Go: los servicios y el descubrimiento de servicios (ADR 0036: plugin de Caddy y registrador).
+GO_SERVICES := services/sync-core services/social-core gateway/consul discovery/registrar
 PY_SERVICES := services/media-worker services/analytics services/audit-log services/whip-ingest
 COVERAGE_MIN := 85
 
 NODE_SERVICES := services/identity-api
 CPP_SERVICES := services/voice-core
 
-.PHONY: up down env-sync backup restore smoke-persistence test-all test-go test-python test-web test-node test-cpp test-stream smoke-stream load-stream load-voice e2e-voice observability health logs smoke-observability secrets smoke-secrets prototype-health e2e-stream e2e-system test-android
+.PHONY: up down env-sync backup restore smoke-persistence test-all test-go test-python test-web test-node test-cpp test-stream smoke-stream load-stream load-voice e2e-voice observability health logs smoke-observability secrets smoke-secrets prototype-health e2e-stream e2e-system e2e-discovery test-android
 
 # Arranque recomendado: completa .env con lo que falte de .env.example y reconstruye
 # (tras un git pull, las imágenes viejas no tienen el código nuevo).
@@ -106,6 +107,13 @@ e2e-stream:
 # (WHIP/WHEP, chat, encuesta, trivia, voz en escenario, fin del evento). Necesita `make up`.
 e2e-system:
 	scripts/e2e/run.sh
+
+# Descubrimiento de servicios (ADR 0036, R2): levanta un stack reducido y aislado (proyecto propio,
+# sin puertos que choquen con `make up`) y mide por la entrada real, con tráfico constante, cuánto
+# tarda una réplica nueva en recibir tráfico, cuánto una caída en salir de la rotación y que una
+# caída de Consul no corte el servicio; además comprueba las ACL. Lo borra al terminar.
+e2e-discovery:
+	python3 bench/discovery.py
 
 # Observabilidad (OPS-04)
 observability:
