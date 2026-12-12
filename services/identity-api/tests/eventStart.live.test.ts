@@ -46,6 +46,8 @@ import app from '../src/app.js';
 import { create as createRoom, softRemoveById } from '../src/modules/rooms/rooms.repo.js';
 import { create as createInvitation } from '../src/modules/invitations/invitations.repo.js';
 import { setRedisClient } from '../src/modules/tokens/revocation.js';
+import { env } from '../src/config/env.js';
+import { getBreaker, resetBreakers } from '../src/resilience/breakers.js';
 
 const STREAM = 'http://stream-core.test:8086';
 const SYNC = 'http://sync-core.test:8083';
@@ -61,10 +63,11 @@ const redis = {
 
 /** Respuesta del upstream según la URL; `failing` hace fallar al que empiece por esa base. */
 let failing: string | null = null;
+let failingStatus = 500;
 const fetchMock = vi.fn(async (url: string | URL, _init?: RequestInit) => {
   const href = String(url);
   if (failing && href.startsWith(failing)) {
-    return new Response(JSON.stringify({ error: 'down' }), { status: 500, headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify({ error: 'down' }), { status: failingStatus, headers: { 'content-type': 'application/json' } });
   }
   return new Response(JSON.stringify({ sessionId: href }), { status: 200, headers: { 'content-type': 'application/json' } });
 });
@@ -73,7 +76,9 @@ const calledUrls = () => fetchMock.mock.calls.map(([url, init]) => `${init?.meth
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetBreakers();
   failing = null;
+  failingStatus = 500;
   vi.stubGlobal('fetch', fetchMock);
   setRedisClient(redis as any);
   vi.mocked(createRoom).mockImplementation(async (input: any) => ({
@@ -175,5 +180,41 @@ describe('POST /events/start con kind=live (ADR 0019)', () => {
     expect(urls).toContain(`POST ${SYNC}/internal/events/start/room-1`);
     expect(urls.some((u) => u.includes(STREAM))).toBe(false);
     expect(redis.set.mock.calls.some(([key]) => key === 'room:room-1:kind')).toBe(false);
+  });
+});
+
+describe('POST /events/start · cortacircuitos por servicio (ADR 0038)', () => {
+  const startLive = () => request(app).post('/api/v1/events/start').send({ title: 'Directo', kind: 'live' });
+
+  it('tras varios 5xx seguidos de stream-core deja de llamarlo y responde 503 con Retry-After', async () => {
+    failing = STREAM;
+    for (let i = 0; i < env.CIRCUIT_FAILURE_THRESHOLD; i += 1) {
+      expect((await startLive()).status).toBe(503);
+    }
+    expect(getBreaker('stream').snapshot().state).toBe('open');
+
+    fetchMock.mockClear();
+    const res = await startLive();
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ error: 'No se pudo iniciar el evento' });
+    expect(Number(res.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+    // Ni siquiera el POST a stream-core sale; tampoco se llama a los demás (stream va primero).
+    expect(calledUrls().some((u) => u.startsWith(`POST ${STREAM}`))).toBe(false);
+  });
+
+  it('un 4xx de stream-core es de negocio: no abre el circuito', async () => {
+    failing = STREAM;
+    failingStatus = 409;
+    for (let i = 0; i < env.CIRCUIT_FAILURE_THRESHOLD + 1; i += 1) {
+      expect((await startLive()).status).toBe(503);
+    }
+    expect(getBreaker('stream').snapshot()).toMatchObject({ state: 'closed', consecutiveFailures: 0 });
+  });
+
+  it('las salas watch siguen funcionando con el circuito de stream-core abierto', async () => {
+    failing = STREAM;
+    for (let i = 0; i < env.CIRCUIT_FAILURE_THRESHOLD; i += 1) await startLive();
+    const res = await request(app).post('/api/v1/events/start').send({ title: 'Cine', kind: 'watch' });
+    expect(res.status).toBe(200);
   });
 });

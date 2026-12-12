@@ -85,18 +85,21 @@ class RunChecksTests(unittest.TestCase):
 
         return runner
 
-    def test_matrix_covers_both_clients_and_the_four_stores(self):
+    def test_matrix_covers_both_clients_and_every_data_component(self):
         result = seg.run_checks(self.fake_runner({}))
         self.assertEqual(set(result["reachability"]), {"web", "identity-api"})
+        stores = {"postgres", "postgres-replica", "pg-router", "pg-sentinel", "redis", "mongodb", "minio"}
+        self.assertEqual(set(seg.STORES), stores)
         for client in result["reachability"].values():
-            self.assertEqual(set(client), {"postgres", "redis", "mongodb", "minio"})
+            self.assertEqual(set(client), stores)
+        self.assertEqual(seg.STORES["pg-sentinel"], 8090)
 
     def test_summary_flags_stores_reachable_from_web(self):
         before = seg.run_checks(self.fake_runner({}))
         self.assertTrue(before["summary"]["web_reaches_a_store"])
         self.assertTrue(before["summary"]["identity_api_reaches_all_stores"])
 
-        reach = {("web", s): "dns" for s in ("postgres", "redis", "mongodb", "minio")}
+        reach = {("web", s): "dns" for s in seg.STORES}
         after = seg.run_checks(self.fake_runner(reach))
         self.assertFalse(after["summary"]["web_reaches_a_store"])
         self.assertTrue(after["summary"]["identity_api_reaches_all_stores"])
@@ -207,7 +210,7 @@ class SegmentationOverrideTests(unittest.TestCase):
         self.assertIs(self.override["networks"]["data"]["internal"], True)
 
     def test_stores_stop_publishing_ports_like_production(self):
-        for name in ("postgres", "redis", "mongodb"):
+        for name in ("pg-router", "redis", "mongodb"):
             self.assertEqual(self.override["services"][name]["ports"], [], name)
             self.assertEqual(self.production["services"][name]["ports"], [], name)
 

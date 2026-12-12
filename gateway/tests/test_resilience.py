@@ -17,9 +17,10 @@ ROOT = Path(__file__).parents[2]
 COMPOSE = ROOT / "docker-compose.yml"
 CADDYFILE = ROOT / "gateway" / "Caddyfile"
 ADR = ROOT / "docs" / "adr" / "0032-resiliencia-replicas-y-salud.md"
+ADR_LB = ROOT / "docs" / "adr" / "0033-load-balancer-identity-api-y-sync-core.md"
 ADR_INDEX = ROOT / "docs" / "adr" / "README.md"
 
-ONE_SHOT = {"env-check", "minio-init", "mongo-init", "identity-migrate"}
+ONE_SHOT = {"env-check", "minio-init", "mongo-init", "identity-migrate", "postgres-init"}
 STORES = {"postgres", "redis", "mongodb", "minio"}
 
 
@@ -36,6 +37,24 @@ class IdentityReplicasTests(unittest.TestCase):
         self.assertNotIn("ports", self.identity)
 
 
+class SyncCoreReplicasTests(unittest.TestCase):
+    """T06 (P1): sync-core escala horizontalmente igual que identity-api. Ya está preparado para N
+    réplicas con Redis Pub/Sub (ADR 0003): el estado maestro, la presencia y el bus viven en Redis,
+    así que las réplicas comparten estado y Caddy reparte las conexiones WebSocket entre ellas."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sync = load(COMPOSE)["services"]["sync-core"]
+
+    def test_sync_core_runs_with_replicas(self):
+        self.assertEqual(str(self.sync["deploy"]["replicas"]), "${SYNC_CORE_REPLICAS:-2}")
+
+    def test_replicas_cannot_have_a_fixed_name_or_host_port(self):
+        # Con réplicas, un container_name o un puerto de host fijo haría chocar a las instancias.
+        self.assertNotIn("container_name", self.sync)
+        self.assertNotIn("ports", self.sync)
+
+
 class MigrationsRunOnceTests(unittest.TestCase):
     """Con réplicas, cada una corría `npm run migrate` al arrancar y en un volumen vacío chocaban
     (una quedaba unhealthy y `up` fallaba; medido 1 de cada 18 arranques). Migra un contenedor
@@ -50,12 +69,39 @@ class MigrationsRunOnceTests(unittest.TestCase):
         self.assertEqual(migrate["build"], self.services["identity-api"]["build"])
         self.assertIn("npm run migrate", " ".join(migrate["command"]))
         self.assertEqual(migrate["restart"], "no")
-        self.assertEqual(migrate["depends_on"]["postgres"]["condition"], "service_healthy")
+        # ADR 0035: la base se alcanza por pg-router, que solo está sano con un primario detrás.
+        self.assertEqual(migrate["depends_on"]["pg-router"]["condition"], "service_healthy")
 
     def test_replicas_wait_for_the_migration_and_do_not_migrate(self):
         identity = self.services["identity-api"]
         self.assertEqual(identity["depends_on"]["identity-migrate"]["condition"], "service_completed_successfully")
         self.assertNotIn("migrate", " ".join(identity["command"]))
+
+
+class GracefulShutdownTests(unittest.TestCase):
+    """ADR 0038: SIGTERM debe llegar a Node (no a npm ni a un `sh -c`) y el proceso debe tener
+    tiempo de drenar antes de que Docker mande SIGKILL."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.identity = load(COMPOSE)["services"]["identity-api"]
+
+    @staticmethod
+    def default(value):
+        """`${VAR:-8000}` -> 8000."""
+        match = re.fullmatch(r"\$\{[A-Z_]+:-(\d+)\}", str(value))
+        return int(match.group(1)) if match else int(value)
+
+    def test_node_runs_directly_under_an_init_process(self):
+        self.assertEqual(self.identity["command"], ["node", "dist/server.js"])
+        self.assertIs(self.identity["init"], True)
+
+    def test_grace_period_covers_drain_and_shutdown_timeout(self):
+        grace = re.fullmatch(r"(\d+)s", self.identity["stop_grace_period"])
+        self.assertIsNotNone(grace)
+        env = self.identity["environment"]
+        budget_ms = self.default(env["SHUTDOWN_DRAIN_DELAY_MS"]) + self.default(env["SHUTDOWN_TIMEOUT_MS"])
+        self.assertLess(budget_ms, int(grace.group(1)) * 1000)
 
 
 class CaddyLoadBalancingTests(unittest.TestCase):
@@ -77,7 +123,15 @@ class CaddyLoadBalancingTests(unittest.TestCase):
         # la réplica que falla y lb_try_duration reintenta en otra (la salud activa la da Compose).
         self.assertRegex(self.snippet, r"fail_duration \d+s")
         self.assertRegex(self.snippet, r"max_fails \d+")
-        self.assertIn("unhealthy_status 5xx", self.snippet)
+        self.assertRegex(self.snippet, r"unhealthy_status 500 502 504\n")
+
+    def test_identity_upstream_does_not_eject_replicas_for_a_shared_dependency(self):
+        # ADR 0038: el 503 de identity-api (con Retry-After) significa que falta una dependencia que
+        # comparten todas las réplicas (Redis, MinIO). Contarlo como falla de la réplica sacaba de
+        # rotación a todas, y el cliente esperaba lb_try_duration (8 s) por el 503 genérico de Caddy.
+        status = re.search(r"unhealthy_status ([^\n]*)", self.snippet).group(1).split()
+        self.assertNotIn("503", status)
+        self.assertNotIn("5xx", status)
 
     def test_forward_auth_and_identity_routes_use_the_balanced_upstream(self):
         forward_auth = self.caddyfile[self.caddyfile.index("forward_auth @protected"):]
@@ -92,6 +146,39 @@ class CaddyLoadBalancingTests(unittest.TestCase):
         timeout = timeout[: timeout.index("\n}\n")]
         self.assertIn("dial_timeout 5s", timeout)
         self.assertRegex(timeout, r"fail_duration \d+s")
+
+
+class CaddySyncLoadBalancingTests(unittest.TestCase):
+    """T06 (P1): Caddy reparte las conexiones /ws/sync entre las réplicas de sync-core con el mismo
+    patrón que identity-api: descubrimiento por DNS de Docker (`dynamic a`) y `lb_policy least_conn`.
+    P1 usa el DNS de Docker; la política de reparto es la que R2 (service discovery) podrá cambiar."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.caddyfile = CADDYFILE.read_text(encoding="utf-8")
+        start = cls.caddyfile.index("(sync_upstream) {")
+        cls.snippet = cls.caddyfile[start: cls.caddyfile.index("\n}\n", start)]
+
+    def test_sync_upstream_discovers_every_replica_by_dns(self):
+        self.assertRegex(
+            self.snippet,
+            r"dynamic a \{\$SYNC_CORE_HOST:sync-core\} \{\$SYNC_CORE_PORT:8080\}",
+        )
+
+    def test_sync_upstream_balances_by_least_connections(self):
+        self.assertIn("lb_policy least_conn", self.snippet)
+
+    def test_sync_upstream_has_passive_health_checks(self):
+        self.assertRegex(self.snippet, r"fail_duration \d+s")
+        self.assertRegex(self.snippet, r"max_fails \d+")
+        self.assertIn("unhealthy_status 5xx", self.snippet)
+
+    def test_sync_websocket_route_uses_the_balanced_upstream(self):
+        sync_route = self.caddyfile[self.caddyfile.index("reverse_proxy @sync"):]
+        sync_route = sync_route[: sync_route.index("}") + 1]
+        self.assertIn("import sync_upstream", sync_route)
+        # El upstream estático de un solo host ya no debe quedar en la ruta de sync.
+        self.assertNotIn("{$SYNC_CORE_UPSTREAM:sync-core:8080}", sync_route)
 
 
 class ServiceHealthTests(unittest.TestCase):
@@ -135,6 +222,14 @@ class ResilienceDocsTests(unittest.TestCase):
         for fragment in ("réplicas", "least_conn", "fail_duration", "unless-stopped", "Laboratorio 6"):
             self.assertIn(fragment, text)
         self.assertIn("0032-resiliencia-replicas-y-salud.md", ADR_INDEX.read_text(encoding="utf-8"))
+
+    def test_adr_0033_load_balancer_is_written_and_indexed(self):
+        # T06 (P1): el ADR 0033 documenta el reparto sobre réplicas de identity-api y sync-core.
+        text = ADR_LB.read_text(encoding="utf-8")
+        for fragment in ("sync-core", "identity-api", "least_conn", "dynamic a", "Aceptada"):
+            self.assertIn(fragment, text)
+        index = ADR_INDEX.read_text(encoding="utf-8")
+        self.assertIn("0033-load-balancer-identity-api-y-sync-core.md", index)
 
 
 if __name__ == "__main__":
