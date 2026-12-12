@@ -78,6 +78,13 @@ def docker_inspect_health(container: str) -> str:
     return res.stdout.strip()
 
 
+def compose_container(service: str) -> str:
+    """ID del primer contenedor de un servicio de Compose (para servicios con réplicas, ADR 0033)."""
+    res = run_cmd(["docker", "compose", "ps", "-q", service], check=False)
+    ids = res.stdout.split()
+    return ids[0] if ids else service
+
+
 def wait_for_health(container: str, expected: str = "healthy", timeout_s: float = 45.0) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -143,11 +150,12 @@ def verify_ac2_startup_from_env_example() -> list[str]:
     else:
         print("  [OK] tint-env-check validó el entorno satisfactoriamente (ExitCode: 0)")
 
-    if not wait_for_health("tint-sync-core", "healthy", timeout_s=45.0):
-        status = docker_inspect_health("tint-sync-core")
-        errors.append(f"AC2: tint-sync-core no alcanzó estado healthy (estado actual: {status})")
+    sync_container = compose_container("sync-core")
+    if not wait_for_health(sync_container, "healthy", timeout_s=45.0):
+        status = docker_inspect_health(sync_container)
+        errors.append(f"AC2: sync-core ({sync_container}) no alcanzó estado healthy (estado actual: {status})")
     else:
-        print("  [OK] tint-sync-core levantó y reportó estado healthy con variables de .env")
+        print("  [OK] sync-core levantó y reportó estado healthy con variables de .env")
 
     return errors
 
@@ -188,7 +196,7 @@ def verify_ac3_secret_recreation() -> list[str]:
             return errors
 
         # Inspeccionar env inyectado en el contenedor
-        env_map = docker_inspect_env("tint-sync-core")
+        env_map = docker_inspect_env(compose_container("sync-core"))
         injected_secret = env_map.get("JWT_SECRET")
 
         if injected_secret != test_secret_value:
@@ -196,7 +204,7 @@ def verify_ac3_secret_recreation() -> list[str]:
                 f"AC3: El contenedor no recibió el nuevo secreto. Esperado: {test_secret_value!r}, recibido: {injected_secret!r}"
             )
         else:
-            print(f"  [OK] tint-sync-core recibió el secreto actualizado vía runtime: {injected_secret}")
+            print(f"  [OK] sync-core recibió el secreto actualizado vía runtime: {injected_secret}")
 
     finally:
         print("==> Restaurando .env original...")

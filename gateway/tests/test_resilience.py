@@ -17,6 +17,7 @@ ROOT = Path(__file__).parents[2]
 COMPOSE = ROOT / "docker-compose.yml"
 CADDYFILE = ROOT / "gateway" / "Caddyfile"
 ADR = ROOT / "docs" / "adr" / "0032-resiliencia-replicas-y-salud.md"
+ADR_LB = ROOT / "docs" / "adr" / "0033-load-balancer-identity-api-y-sync-core.md"
 ADR_INDEX = ROOT / "docs" / "adr" / "README.md"
 
 ONE_SHOT = {"env-check", "minio-init", "mongo-init", "identity-migrate"}
@@ -34,6 +35,24 @@ class IdentityReplicasTests(unittest.TestCase):
     def test_replicas_cannot_have_a_fixed_name_or_host_port(self):
         self.assertNotIn("container_name", self.identity)
         self.assertNotIn("ports", self.identity)
+
+
+class SyncCoreReplicasTests(unittest.TestCase):
+    """T06 (P1): sync-core escala horizontalmente igual que identity-api. Ya está preparado para N
+    réplicas con Redis Pub/Sub (ADR 0003): el estado maestro, la presencia y el bus viven en Redis,
+    así que las réplicas comparten estado y Caddy reparte las conexiones WebSocket entre ellas."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sync = load(COMPOSE)["services"]["sync-core"]
+
+    def test_sync_core_runs_with_replicas(self):
+        self.assertEqual(str(self.sync["deploy"]["replicas"]), "${SYNC_CORE_REPLICAS:-2}")
+
+    def test_replicas_cannot_have_a_fixed_name_or_host_port(self):
+        # Con réplicas, un container_name o un puerto de host fijo haría chocar a las instancias.
+        self.assertNotIn("container_name", self.sync)
+        self.assertNotIn("ports", self.sync)
 
 
 class MigrationsRunOnceTests(unittest.TestCase):
@@ -94,6 +113,39 @@ class CaddyLoadBalancingTests(unittest.TestCase):
         self.assertRegex(timeout, r"fail_duration \d+s")
 
 
+class CaddySyncLoadBalancingTests(unittest.TestCase):
+    """T06 (P1): Caddy reparte las conexiones /ws/sync entre las réplicas de sync-core con el mismo
+    patrón que identity-api: descubrimiento por DNS de Docker (`dynamic a`) y `lb_policy least_conn`.
+    P1 usa el DNS de Docker; la política de reparto es la que R2 (service discovery) podrá cambiar."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.caddyfile = CADDYFILE.read_text(encoding="utf-8")
+        start = cls.caddyfile.index("(sync_upstream) {")
+        cls.snippet = cls.caddyfile[start: cls.caddyfile.index("\n}\n", start)]
+
+    def test_sync_upstream_discovers_every_replica_by_dns(self):
+        self.assertRegex(
+            self.snippet,
+            r"dynamic a \{\$SYNC_CORE_HOST:sync-core\} \{\$SYNC_CORE_PORT:8080\}",
+        )
+
+    def test_sync_upstream_balances_by_least_connections(self):
+        self.assertIn("lb_policy least_conn", self.snippet)
+
+    def test_sync_upstream_has_passive_health_checks(self):
+        self.assertRegex(self.snippet, r"fail_duration \d+s")
+        self.assertRegex(self.snippet, r"max_fails \d+")
+        self.assertIn("unhealthy_status 5xx", self.snippet)
+
+    def test_sync_websocket_route_uses_the_balanced_upstream(self):
+        sync_route = self.caddyfile[self.caddyfile.index("reverse_proxy @sync"):]
+        sync_route = sync_route[: sync_route.index("}") + 1]
+        self.assertIn("import sync_upstream", sync_route)
+        # El upstream estático de un solo host ya no debe quedar en la ruta de sync.
+        self.assertNotIn("{$SYNC_CORE_UPSTREAM:sync-core:8080}", sync_route)
+
+
 class ServiceHealthTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -135,6 +187,14 @@ class ResilienceDocsTests(unittest.TestCase):
         for fragment in ("réplicas", "least_conn", "fail_duration", "unless-stopped", "Laboratorio 6"):
             self.assertIn(fragment, text)
         self.assertIn("0032-resiliencia-replicas-y-salud.md", ADR_INDEX.read_text(encoding="utf-8"))
+
+    def test_adr_0033_load_balancer_is_written_and_indexed(self):
+        # T06 (P1): el ADR 0033 documenta el reparto sobre réplicas de identity-api y sync-core.
+        text = ADR_LB.read_text(encoding="utf-8")
+        for fragment in ("sync-core", "identity-api", "least_conn", "dynamic a", "Aceptada"):
+            self.assertIn(fragment, text)
+        index = ADR_INDEX.read_text(encoding="utf-8")
+        self.assertIn("0033-load-balancer-identity-api-y-sync-core.md", index)
 
 
 if __name__ == "__main__":
