@@ -544,9 +544,19 @@ services:
       identity-migrate:
         condition: service_completed_successfully
     # Sin `npm run migrate`: lo hace identity-migrate una sola vez (ADR 0032).
-    command: ["npm", "start"]
+    # Node directo (no `npm start`) con tini como PID 1: SIGTERM llega al proceso y dispara el
+    # cierre ordenado (ADR 0038). stop_grace_period > SHUTDOWN_DRAIN_DELAY_MS + SHUTDOWN_TIMEOUT_MS.
+    command: ["node", "dist/server.js"]
+    init: true
+    stop_grace_period: 15s
     environment:
       IDENTITY_API_PORT: 8081
+      # Cortacircuitos y cierre ordenado (ADR 0038); los valores por defecto están en src/config/env.ts.
+      CIRCUIT_FAILURE_THRESHOLD: ${IDENTITY_CIRCUIT_FAILURE_THRESHOLD:-5}
+      CIRCUIT_OPEN_MS: ${IDENTITY_CIRCUIT_OPEN_MS:-5000}
+      REDIS_CALL_TIMEOUT_MS: ${IDENTITY_REDIS_CALL_TIMEOUT_MS:-1000}
+      SHUTDOWN_DRAIN_DELAY_MS: ${IDENTITY_SHUTDOWN_DRAIN_DELAY_MS:-0}
+      SHUTDOWN_TIMEOUT_MS: ${IDENTITY_SHUTDOWN_TIMEOUT_MS:-8000}
       # Desarrollo local: permite el modo Firebase Auth Emulator. El override de producción
       # fija production, con el que identity-api no arranca si hay emulador (ADR 0024).
       NODE_ENV: development

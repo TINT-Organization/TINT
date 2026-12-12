@@ -7,6 +7,8 @@ import { rejectionReason, verifyOwnToken, type RejectionReason } from '../module
 import { auditDenied } from '../modules/audit/audit.events.js';
 import { logger } from '../logging.js';
 import { requireAuthHost } from './auth.js';
+import { serviceUnavailable } from '../resilience/http.js';
+import { CircuitOpenError } from '../resilience/circuitBreaker.js';
 
 function bearer(req: Request) {
   const header = req.headers.authorization;
@@ -60,6 +62,22 @@ function unauthorized(res: Response, reason: RejectionReason, ctx: CheckContext)
   });
   if (!UNAUDITED_REASONS.has(reason)) void auditDenied({});
   return res.status(401).json({ error: 'Invalid token' });
+}
+
+/**
+ * Redis no respondió (o su circuito está abierto, ADR 0038) y no se puede saber si el token fue
+ * revocado. Falla cerrado, como exige el escenario 4: no se deja pasar un token sin comprobarlo.
+ * Pero responde 503 con `Retry-After` y no 401: el token no es inválido y el cliente no debe
+ * cerrar la sesión. Tampoco se audita: la bitácora va por el mismo Redis.
+ */
+function revocationUnavailable(res: Response, err: unknown, ctx: CheckContext) {
+  // Con el circuito abierto, una línea por petición inundaría el log: la apertura ya quedó registrada.
+  const log = err instanceof CircuitOpenError ? logger.debug : logger.warn;
+  log('auth/check: no se pudo comprobar la revocación', {
+    route: ctx.route,
+    error: (err as Error)?.message ?? String(err),
+  });
+  return serviceUnavailable(res, err);
 }
 
 /**
@@ -122,14 +140,23 @@ export async function centralTokenCheck(req: Request, res: Response, next: NextF
   if (!ctx.audience) return unauthorized(res, 'no_route_audience', ctx);
 
   if (decoded.header.alg === 'HS256') {
+    let payload: jwt.JwtPayload;
     try {
-      const payload = verifyRouteToken(token, ctx.audience);
-      if (!payload.sub) return unauthorized(res, 'missing_sub', ctx);
-      if (payload.jti && await isTokenRevoked(payload.jti)) return unauthorized(res, 'revoked', ctx);
-      return forwardTokenIdentity(res, payload);
+      payload = verifyRouteToken(token, ctx.audience);
     } catch (err) {
       return unauthorized(res, rejectionReason(err), ctx);
     }
+    if (!payload.sub) return unauthorized(res, 'missing_sub', ctx);
+    if (payload.jti) {
+      let revoked: boolean;
+      try {
+        revoked = await isTokenRevoked(payload.jti);
+      } catch (err) {
+        return revocationUnavailable(res, err, ctx);
+      }
+      if (revoked) return unauthorized(res, 'revoked', ctx);
+    }
+    return forwardTokenIdentity(res, payload);
   }
 
   if (decoded.header.alg !== 'RS256' && decoded.header.alg !== 'none') {
