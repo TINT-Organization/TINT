@@ -26,7 +26,7 @@
 - trivia programada por minuto del stream;
 - voz en modo escenario.
 
-**Backlog:** grabación VOD, restream RTMP, momentos destacados, viewer en Android, publicar desde OBS (en curso, ADR 0039: stream-core ya acepta WHIP de una capa sin DataChannel).
+**Backlog:** grabación VOD, restream RTMP, momentos destacados, viewer en Android, publicar desde OBS (hecho: `services/whip-ingest`, ADR 0039).
 
 ## 2. Vista general
 

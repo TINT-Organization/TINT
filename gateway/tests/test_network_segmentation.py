@@ -218,7 +218,16 @@ class PublishedPortsTests(unittest.TestCase):
                 ports = self.production[name]["ports"]
             effective[name] = [str(p) for p in ports]
         published = {n: p for n, p in effective.items() if p}
-        self.assertEqual(set(published), {"reverse-proxy", "stream-core"})
+        self.assertEqual(set(published), {"reverse-proxy", "stream-core", "whip-ingest"})
+
+    def test_whip_ingest_publishes_only_its_udp_media_port(self):
+        """Interoperabilidad (ADR 0039): la señalización WHIP de OBS entra por el gateway."""
+        ports = self.base["whip-ingest"]["ports"]
+        self.assertEqual([str(p) for p in ports], ["8189:8189/udp"])
+        self.assertNotIn("whip-ingest", self.production)
+
+    def test_whip_ingest_lives_only_in_app(self):
+        self.assertEqual(self.base["whip-ingest"]["networks"], ["app"])
 
 
 class DocumentationTests(unittest.TestCase):

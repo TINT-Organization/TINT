@@ -60,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [media-worker, analytics, audit-log]
+        service: [media-worker, analytics, audit-log, whip-ingest]
     defaults:
       run:
         working-directory: services/${{ matrix.service }}

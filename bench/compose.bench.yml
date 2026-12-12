@@ -52,6 +52,9 @@ services:
   stream-core:
     container_name: !reset null
     image: tint-monorepo-stream-core:${BENCH_IMAGE_TAG:-latest}
+  whip-ingest:
+    container_name: !reset null
+    image: tint-monorepo-whip-ingest:${BENCH_IMAGE_TAG:-latest}
   firebase-auth-emulator:
     container_name: !reset null
     image: tint-monorepo-firebase-auth-emulator:${BENCH_IMAGE_TAG:-latest}
