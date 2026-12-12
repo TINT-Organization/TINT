@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 from fakes import FakeAuditStore, FakeRedis
+from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ResponseError
 
 from audit_log.consumer import RETRY_DELAY_S, StreamConsumer
@@ -198,3 +199,63 @@ def test_run_returns_immediately_when_already_stopped():
     make_consumer(redis, store).run(stop)
     assert store.saves == 0
     assert redis.groups == {(STREAM_KEY, CONSUMER_GROUP)}
+
+
+class FlakyRedis(FakeRedis):
+    """Redis que rechaza las primeras conexiones: arranca después que audit-log (p. ej. tras
+    reiniciar el host, Docker levanta los contenedores sin respetar `depends_on`)."""
+
+    def __init__(self, fail_group=0, fail_reads=0):
+        super().__init__()
+        self.fail_group = fail_group
+        self.fail_reads = fail_reads
+
+    def xgroup_create(self, *args, **kwargs):
+        if self.fail_group:
+            self.fail_group -= 1
+            raise RedisConnectionError("Error 111 connecting to redis:6379. Connection refused.")
+        return super().xgroup_create(*args, **kwargs)
+
+    def xreadgroup(self, *args, **kwargs):
+        if self.fail_reads:
+            self.fail_reads -= 1
+            raise RedisConnectionError("Error 111 connecting to redis:6379. Connection refused.")
+        return super().xreadgroup(*args, **kwargs)
+
+
+def test_run_waits_for_redis_at_startup_instead_of_dying(caplog):
+    redis = FlakyRedis(fail_group=2)
+    stop = threading.Event()
+    redis.xadd(STREAM_KEY, fields())
+    store = StoppingStore(stop, "e1")
+    sleeps = []
+    with caplog.at_level(logging.INFO, logger="audit_log.consumer"):
+        make_consumer(redis, store, sleep=sleeps.append).run(stop)
+    assert list(store.entries) == [eid("e1")]
+    assert redis.pending == {}
+    assert sleeps == [RETRY_DELAY_S, RETRY_DELAY_S]
+    assert caplog.text.count("Redis no disponible al arrancar") == 2
+    assert "Redis disponible: consumiendo" in caplog.text
+
+
+def test_run_retries_when_recovering_pending_fails_at_startup():
+    redis = FlakyRedis()
+    stop = threading.Event()
+    redis.xadd(STREAM_KEY, fields("old"))
+    redis.xreadgroup(CONSUMER_GROUP, "a1", {STREAM_KEY: ">"}, count=1)  # entregado y sin ACK
+    redis.xadd(STREAM_KEY, fields("new"))
+    redis.groups.add((STREAM_KEY, CONSUMER_GROUP))
+    redis.fail_reads = 1  # la lectura de pendientes del arranque falla una vez
+    store = StoppingStore(stop, "new")
+    sleeps = []
+    make_consumer(redis, store, sleep=sleeps.append).run(stop)
+    assert list(store.entries) == [eid("old"), eid("new")]
+    assert sleeps == [RETRY_DELAY_S]
+
+
+def test_run_stops_while_waiting_for_redis_at_startup():
+    redis = FlakyRedis(fail_group=10**6)
+    stop = threading.Event()
+    store = FakeAuditStore()
+    make_consumer(redis, store, sleep=lambda _s: stop.set()).run(stop)
+    assert store.saves == 0

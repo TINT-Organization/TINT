@@ -107,3 +107,35 @@ def test_signal_handlers_set_the_stop_event(monkeypatch):
     entry.install_signal_handlers(stop)
     handlers[entry.signal.SIGTERM]()
     assert stop.is_set()
+
+
+class DyingConsumer:
+    """Consumidor cuyo hilo muere por un error inesperado."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def run(self, stop):
+        raise RuntimeError("fallo inesperado del consumidor")
+
+
+def test_main_exits_with_1_when_the_consumer_thread_dies(monkeypatch, capsys):
+    # Sin consumidor la bitácora no registra nada aunque /healthz responda: es mejor salir y que
+    # `restart: unless-stopped` levante el contenedor de nuevo.
+    monkeypatch.setattr(entry, "WORKER_CHECK_S", 0.01)
+    monkeypatch.setattr(threading, "excepthook", lambda _args: None)
+    rec = Recorder()
+    stop = threading.Event()  # nadie lo activa: solo la muerte del consumidor termina main
+    code = entry.main(
+        ENV,
+        stop=stop,
+        connect=rec.connect,
+        redis_factory=rec.redis_factory,
+        server_factory=rec.server_factory,
+        consumer_factory=DyingConsumer,
+    )
+    assert code == 1
+    (server,) = rec.servers
+    assert server.closed
+    out = capsys.readouterr()
+    assert "el consumidor de audit:events se detuvo" in out.out + out.err
