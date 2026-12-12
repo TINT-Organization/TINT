@@ -20,7 +20,7 @@ import psycopg
 import redis
 
 from analytics.api import AnalyticsApi, create_server
-from analytics.config import ConfigError, Settings
+from analytics.config import ConfigError, Settings, build_redis
 from analytics.consumer import StreamConsumer, run_maintenance_loop
 from analytics.db import EventStore, ReadRepository, apply_migrations
 from analytics.logging_config import LogLevelError, install_logging
@@ -74,11 +74,11 @@ def main(
     store = EventStore(connect_db)
     # Conexión propia: `EventStore` no es seguro entre hilos y el consumidor ya usa la suya.
     maintenance = EventStore(connect_db)
-    consumer = StreamConsumer(
-        redis_factory(settings.redis_url, decode_responses=True), store, settings.consumer
-    )
-    api_redis = redis_factory(
-        settings.redis_url,
+    consumer_redis = build_redis(settings, factory=redis_factory, decode_responses=True)
+    consumer = StreamConsumer(consumer_redis, store, settings.consumer)
+    api_redis = build_redis(
+        settings,
+        factory=redis_factory,
         decode_responses=True,
         socket_timeout=API_REDIS_TIMEOUT_S,
         socket_connect_timeout=API_REDIS_TIMEOUT_S,

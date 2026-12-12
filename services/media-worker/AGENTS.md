@@ -64,7 +64,9 @@ Cómo funciona el servicio por dentro (consumo de `media:uploads`, pipeline, Amb
 | Variable | Defecto | Descripción |
 | :--- | :--- | :--- |
 | `DATABASE_URL` | — (**obligatoria**) | PostgreSQL para consultar y actualizar `videos`. |
-| `REDIS_URL` | `redis://localhost:6379` | Redis Stream para consumir `media:uploads` y publicar `analytics:events`. |
+| `REDIS_URL` | `redis://localhost:6379` | Redis Stream para consumir `media:uploads` y publicar `analytics:events`. En modo Sentinel, la dirección del primario la dan los Sentinels. |
+| `REDIS_SENTINEL_ADDRS` | — (vacía) | Lista de Sentinels `host:puerto` separados por coma (R3, patrón Cluster). Con valor, el cliente descubre el primario por los Sentinels; vacía = una sola instancia. |
+| `REDIS_MASTER_NAME` | `mymaster` | Nombre del primario vigilado por los Sentinels. Obligatorio en modo Sentinel. |
 | `S3_ENDPOINT_URL` | `http://localhost:9000` | Endpoint de MinIO / S3. |
 | `S3_ACCESS_KEY` / `S3_SECRET_KEY` | `tintadmin` / `tintadmin123` | Credenciales de S3. |
 | `MINIO_BUCKET` | `tint-media` | Bucket de medios. |

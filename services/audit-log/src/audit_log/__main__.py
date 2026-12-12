@@ -18,7 +18,7 @@ from collections.abc import Mapping
 import psycopg
 import redis
 
-from audit_log.config import ConfigError, Settings
+from audit_log.config import ConfigError, Settings, build_redis
 from audit_log.consumer import StreamConsumer
 from audit_log.db import AuditStore, apply_migrations
 from audit_log.event import STREAM_KEY
@@ -68,9 +68,8 @@ def main(
         install_signal_handlers(stop)
 
     store = AuditStore(connect_db)
-    consumer = StreamConsumer(
-        redis_factory(settings.redis_url, decode_responses=True), store, settings.consumer
-    )
+    client = build_redis(settings, factory=redis_factory, decode_responses=True)
+    consumer = StreamConsumer(client, store, settings.consumer)
     server = server_factory("0.0.0.0", settings.port)
     worker = threading.Thread(target=consumer.run, args=(stop,), name="consumer")
     health = threading.Thread(target=server.serve_forever, name="health", daemon=True)

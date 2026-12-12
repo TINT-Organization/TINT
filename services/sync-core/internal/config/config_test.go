@@ -25,6 +25,7 @@ func TestLoadDefaults(t *testing.T) {
 	want := Config{
 		Addr:              ":8080",
 		RedisURL:          "redis://localhost:6379",
+		RedisMasterName:   "mymaster",
 		JWTSecret:         goodSecret,
 		JWTIssuer:         "tint-identity",
 		JWTAudience:       "tint:sync",                                  // audiencia propia (ADR 0030), nunca tint:room

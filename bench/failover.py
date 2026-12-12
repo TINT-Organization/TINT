@@ -68,6 +68,41 @@ def failures_per_second(rows: list[tuple[float, bool]], start: float) -> list[di
     return [{"s": s, "total": t, "fallidas": f} for s, (t, f) in sorted(buckets.items())]
 
 
+# --- R3 (escenario 3): resumen de la caída del primario de Redis bajo carga del Canal Sync -------
+#
+# Lógica pura que resumirá la prueba de conmutación por error de sync-core (medir comandos perdidos
+# y segundos a recuperar cuando Sentinel promueve la réplica). La prueba en vivo que la alimenta
+# (abrir /ws/sync, enviar comandos del host y detener el primario que Sentinel reporta) queda fuera
+# de este PR: está pendiente de estabilizar.
+
+
+def summarize_sync_commands(cmds: list[tuple[float, bool]], kill_at: float) -> dict:
+    """R3: comandos del host a sync-core durante la caída del primario de Redis.
+
+    cmds: (segundos desde el inicio, ACK recibido). Cuenta aciertos y fallos, la ventana de fallos
+    tras la caída del primario y la recuperación (primer ACK tras el último fallo)."""
+    cmds = sorted(cmds)
+    ok = sum(1 for _, acked in cmds if acked)
+    failed = [t for t, acked in cmds if not acked]
+    out = {"total": len(cmds), "ok": ok, "fallidos": len(failed),
+           "pct_ok": round(100.0 * ok / len(cmds), 2) if cmds else None}
+    if failed:
+        out["primer_fallo_s"] = round(min(failed) - kill_at, 3)
+        out["ultimo_fallo_s"] = round(max(failed) - kill_at, 3)
+        last = max(failed)
+        recovered = [t for t, acked in cmds if acked and t > last]
+        out["recupera_s"] = round(min(recovered) - kill_at, 3) if recovered else None
+    return out
+
+
+def redis_primary_container(master_ip: str, containers: dict[str, str]) -> str | None:
+    """Nombre del contenedor cuya IP coincide con la que Sentinel reporta como primario."""
+    for name, ip in containers.items():
+        if ip == master_ip:
+            return name
+    return None
+
+
 # --- E/S -----------------------------------------------------------------------------------------
 
 

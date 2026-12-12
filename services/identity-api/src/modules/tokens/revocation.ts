@@ -5,12 +5,46 @@ import { env } from '../../config/env.js';
 /** Subconjunto de ioredis que usa identity-api (permite inyectar un fake en pruebas). */
 export type RedisLike = Pick<Redis, 'exists' | 'set' | 'publish' | 'xadd'>;
 
+/** Opciones de construcción del cliente Redis; en modo Sentinel se descubre el primario. */
+export interface RedisClientConfig {
+  url: string;
+  sentinels?: string[];
+  masterName?: string;
+}
+
+/** Divide "host:puerto" en el par que espera ioredis para cada Sentinel. */
+function parseSentinel(addr: string): { host: string; port: number } {
+  const i = addr.lastIndexOf(':');
+  if (i < 0) return { host: addr, port: 26379 };
+  return { host: addr.slice(0, i), port: Number(addr.slice(i + 1)) || 26379 };
+}
+
+/**
+ * Construye el cliente ioredis. Con una lista de Sentinels devuelve un cliente de
+ * conmutación por error que descubre el primario por nombre (R3, patrón Cluster);
+ * sin ella, uno de una sola instancia desde la URL. Siempre perezoso: no abre la
+ * conexión hasta el primer comando.
+ */
+export function buildRedisClient(cfg: RedisClientConfig): Redis {
+  const common = { lazyConnect: true, maxRetriesPerRequest: 2 };
+  if (cfg.sentinels && cfg.sentinels.length > 0) {
+    return new Redis({
+      ...common,
+      sentinels: cfg.sentinels.map(parseSentinel),
+      name: cfg.masterName,
+    });
+  }
+  return new Redis(cfg.url, common);
+}
+
 let client: RedisLike | null = null;
 
 export function getRedisClient(): RedisLike {
   if (!client) {
-    // lazyConnect: no abre la conexión hasta el primer comando.
-    client = new Redis(env.REDIS_URL, { lazyConnect: true, maxRetriesPerRequest: 2 });
+    const sentinels = env.REDIS_SENTINEL_ADDRS
+      ? env.REDIS_SENTINEL_ADDRS.split(',').map((s) => s.trim()).filter(Boolean)
+      : undefined;
+    client = buildRedisClient({ url: env.REDIS_URL, sentinels, masterName: env.REDIS_MASTER_NAME });
   }
   return client;
 }

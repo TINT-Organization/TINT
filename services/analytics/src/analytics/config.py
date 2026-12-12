@@ -8,12 +8,47 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 
+import redis
+from redis.sentinel import Sentinel
+
 from analytics.api import DEFAULT_ALLOWED_ORIGINS, DEFAULT_PORT
 from analytics.consumer import DEFAULT_ROOM_GRACE, DEFAULT_TIMEZONE
 
 
 class ConfigError(Exception):
     """Faltan variables obligatorias o tienen un valor inválido."""
+
+
+def _split_addrs(raw: str) -> tuple[str, ...]:
+    """Divide una lista host:puerto separada por coma, recortando los huecos."""
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+def _parse_sentinel(addr: str) -> tuple[str, int]:
+    """Separa "host:puerto" en el par que espera redis.sentinel (26379 por defecto)."""
+    host, _, port = addr.rpartition(":")
+    if not host:
+        return addr, 26379
+    try:
+        return host, int(port)
+    except ValueError:
+        return host, 26379
+
+
+def build_redis(
+    settings: Settings, *, factory=redis.Redis.from_url, sentinel_class=Sentinel, **opts
+):
+    """Construye el cliente Redis.
+
+    Con Sentinels configurados devuelve el primario descubierto por nombre (R3,
+    patrón Cluster), que conmuta solo si el primario cae; sin ellos, el cliente
+    de una sola instancia desde REDIS_URL. Las opciones (decode_responses y los
+    timeouts de la API) se aplican en ambos modos.
+    """
+    if settings.redis_sentinel_addrs:
+        sentinel = sentinel_class([_parse_sentinel(a) for a in settings.redis_sentinel_addrs])
+        return sentinel.master_for(settings.redis_master_name, **opts)
+    return factory(settings.redis_url, **opts)
 
 
 # HS256 con una clave de menos de 32 bytes (RFC 7518 §3.2) o con el marcador de ejemplo de
@@ -44,6 +79,9 @@ class Settings:
     # Audiencia legada aceptada durante la transición; vacía = desactivada (falla cerrado).
     jwt_legacy_audience: str | None = None
     redis_url: str = "redis://localhost:6379"
+    # Modo Sentinel (R3, patrón Cluster): lista host:puerto; vacía = una sola instancia.
+    redis_sentinel_addrs: tuple[str, ...] = ()
+    redis_master_name: str = "mymaster"
     port: int = DEFAULT_PORT
     allowed_origins: tuple[str, ...] = DEFAULT_ALLOWED_ORIGINS
     consumer: str = field(default_factory=socket.gethostname)
@@ -73,6 +111,16 @@ class Settings:
         legacy = env.get("JWT_LEGACY_AUDIENCE", "").strip()
         if legacy:
             optional["jwt_legacy_audience"] = legacy
+        sentinels = _split_addrs(env.get("REDIS_SENTINEL_ADDRS", ""))
+        if sentinels:
+            optional["redis_sentinel_addrs"] = sentinels
+            # En modo Sentinel el nombre del primario es obligatorio (falla cerrado).
+            name = env.get("REDIS_MASTER_NAME", "mymaster").strip()
+            if not name:
+                raise ConfigError("REDIS_MASTER_NAME es obligatorio en modo Sentinel")
+            optional["redis_master_name"] = name
+        elif env.get("REDIS_MASTER_NAME"):
+            optional["redis_master_name"] = env["REDIS_MASTER_NAME"].strip()
         for var, attr in (
             ("JWT_ISSUER", "jwt_issuer"),
             ("REDIS_URL", "redis_url"),
