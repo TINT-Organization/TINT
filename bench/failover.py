@@ -13,12 +13,14 @@ Modo carga (`--k6-rate`): la mezcla de la API del banco (bench/k6/api.js) a tasa
       --out bench/results/failover-k6-e4.json
 
 R3 (escenario 3, patrón Cluster): conmutación del primario de Redis bajo carga del Canal Sync.
-Levanta bench/k6/sync_failover.js contra ws://IP:PORT (50 conexiones que reconectan), mata el
-primario que Sentinel reporta a los --kill-at s y mide el hueco de servicio por los HEARTBEAT que el
-servidor deja de emitir (sync_recovery_window). Requiere el overlay sentinel y JWT_SECRET (el mismo
-de sync-core):
+Levanta bench/k6/sync_failover.js (50 conexiones que reconectan), mata el primario que Sentinel
+reporta a los --kill-at s y mide el hueco de servicio por los HEARTBEAT que el servidor deja de
+emitir (sync_recovery_window). Por defecto entra por el gateway (`--via gateway`,
+wss://localhost:PORT/ws/sync): con P1 (ADR 0033) sync-core corre en réplicas sin puerto publicado.
+`--via direct` conecta a ws://IP:PORT (una instancia de sync-core con su puerto publicado).
+Requiere el overlay sentinel y JWT_SECRET (el mismo de sync-core):
 
-  JWT_SECRET=... python3 bench/failover.py --target sync-redis --project tint --port 8083 \\
+  JWT_SECRET=... python3 bench/failover.py --target sync-redis --project tintp4 --port 8443 \\
       --vus 50 --k6-duration 90s --kill-at 15 --out bench/results/r3/failover-1.json
 
 Solo biblioteca estándar (k6 corre en su imagen de Docker si no está instalado).
@@ -346,10 +348,17 @@ def kill_container(name: str) -> dict:
     return {"contenedor": name, "epoch": round(started, 3)}
 
 
+def sync_failover_target(via: str, ip: str, port: int) -> tuple[str, str, dict]:
+    """URL base, script de k6 y variables extra de la prueba R3 según por dónde entra."""
+    if via == "direct":
+        return f"ws://{ip}:{port}", "bench/k6/sync_failover.js", {}
+    return f"wss://localhost:{port}", "bench/k6/sync_failover-gateway.js", {"SERVER_IP": ip}
+
+
 def run_sync_redis(args: argparse.Namespace) -> dict:
     """R3: carga del Canal Sync con k6 y caída del primario de Redis que Sentinel reporta.
 
-    Lanza sync.js contra ws://IP:PORT, exporta el CSV por fila, mata el primario a --kill-at s y
+    Lanza sync_failover.js por el gateway (o directo, --via direct), exporta el CSV por fila, mata el primario a --kill-at s y
     resume la ventana de recuperación con sync_recovery_window (actividad de sync_broadcast_latency_ms)."""
     jwt_secret = os.environ.get("JWT_SECRET", "")
     if len(jwt_secret.strip()) < 32:
@@ -367,18 +376,19 @@ def run_sync_redis(args: argparse.Namespace) -> dict:
     stem = Path(args.out).stem
     summary, rows_csv = out_dir / f"{stem}.k6.json", out_dir / f"{stem}.k6.csv"
     room = args.room or f"r3-failover-{int(time.time())}"
-    env = {"BASE_URL": f"ws://{args.ip}:{args.port}", "ROOM_ID": room,
-           "VUS": str(args.vus), "DURATION": args.k6_duration, "JWT_SECRET": jwt_secret}
+    base_url, script_path, extra_env = sync_failover_target(args.via, args.ip, args.port)
+    env = {"BASE_URL": base_url, "ROOM_ID": room, "VUS": str(args.vus), "DURATION": args.k6_duration,
+           "JWT_SECRET": jwt_secret, **extra_env}
     run = ["run", "--summary-trend-stats=avg,min,med,p(90),p(95),p(99),max"]
     if shutil.which("k6"):
         cmd = ["k6", *run, "--summary-export", str(summary), "--out", f"csv={rows_csv}"]
-        script = str(ROOT / "bench/k6/sync_failover.js")
+        script = str(ROOT / script_path)
     else:
         cmd = ["docker", "run", "--rm", "--network", "host", "-u", f"{os.getuid()}:{os.getgid()}",
                "-v", f"{ROOT}:/work", "-w", "/work", K6_IMAGE, *run,
                "--summary-export", f"/work/{summary.relative_to(ROOT)}",
                "--out", f"csv=/work/{rows_csv.relative_to(ROOT)}"]
-        script = "bench/k6/sync_failover.js"
+        script = script_path
     for key, value in env.items():
         cmd += ["-e", f"{key}={value}"]
 
@@ -403,7 +413,7 @@ def run_sync_redis(args: argparse.Namespace) -> dict:
     rows_csv.unlink(missing_ok=True)  # pesado; queda el resumen
     salas_vivas = int(values.get("sync_room_alive", {}).get("count", 0))
     cmd_ok = int(values.get("sync_cmd_ok", {}).get("count", 0))
-    return {"modo": "sync-redis", "sala": room, "vus": args.vus, "duracion": args.k6_duration,
+    return {"modo": "sync-redis", "via": args.via, "sala": room, "vus": args.vus, "duracion": args.k6_duration,
             "detencion_a_s": args.kill_at, "primario": {"ip": master_ip, "contenedor": victim_name},
             "detenido": victim, "k6_exit": proc.returncode,
             "ventana_recuperacion": ventana, "comandos_ack": cmd_ok,
@@ -428,6 +438,8 @@ def main() -> int:
     parser.add_argument("--target", choices=["identity", "sync-redis"], default="identity",
                         help="identity (sondeo/k6 por el gateway) o sync-redis (R3: Canal Sync + caída del primario)")
     parser.add_argument("--vus", type=int, default=50, help="conexiones de sync.js en --target sync-redis")
+    parser.add_argument("--via", choices=["gateway", "direct"], default="gateway",
+                        help="--target sync-redis: por el gateway (wss://localhost:PORT) o directo a sync-core")
     parser.add_argument("--room", default="", help="sala del Canal Sync (por defecto una nueva por corrida)")
     parser.add_argument("--umbral-ms", type=float, default=100.0,
                         help="latencia de ACK (ms) bajo la cual se considera recuperado el Canal Sync")
