@@ -1,0 +1,4 @@
+# Los scripts de shell entran a imágenes Linux: siempre LF, aunque el clon sea de Windows
+# (core.autocrlf=true los sacaba con CRLF y rompía el shebang de whip-ingest).
+*.sh     text eol=lf
+gradlew  text eol=lf

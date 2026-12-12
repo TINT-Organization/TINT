@@ -105,4 +105,5 @@ Cambiar uno exige actualizar **ambos lados**, sus pruebas y [docs/arquitectura.m
 - **Lo que el usuario escribe tarda:** un formulario que propone "este momento" debe tolerar que el momento pase mientras se rellena (trivia "en este momento").
 - **Un PR siempre apunta a `develop`:** un PR mergeado sobre una rama de feature que ya se había mergeado nunca llega a `develop` (#192, #193 y #194 hubo que rescatarlos). Antes de mergear, revisa la rama base.
 - **Los secretos de prueba deben ser de baja entropía** (`aaaa…`, `test-secret-…`): uno con pinta de aleatorio lo marca Gitleaks en CI aunque sea falso.
+- **Los `.sh` van con LF:** un clon de Windows con `core.autocrlf=true` los sacaba con CRLF y el contenedor no arrancaba (`exec …/entrypoint.sh: no such file or directory`). `.gitattributes` fija `eol=lf`; no lo quites.
 - Los subagentes trabajan en worktrees aislados: hay que integrar sus commits (`cherry-pick`), volver a correr las pruebas en el árbol principal y borrar los worktrees al terminar.
