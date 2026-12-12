@@ -79,13 +79,42 @@ class StreamConsumer:
             total += handled
         return total
 
-    def run(self, stop: threading.Event) -> None:
-        self.ensure_group()
-        if stop.is_set():
-            return
-        recovered = self.recover_pending()
+    def _start(self, stop: threading.Event) -> bool:
+        """Crea el grupo y reprocesa los pendientes; si Redis aún no responde, espera y reintenta.
+
+        Tras reiniciar el host, Docker levanta los contenedores sin respetar `depends_on`: si
+        audit-log arranca antes que Redis, el hilo moría aquí y la bitácora dejaba de registrar
+        aunque `/healthz` siguiera en 200. Devuelve False si se pidió parar antes de lograrlo.
+        """
+        failed = False
+        while True:
+            try:
+                self.ensure_group()
+                if stop.is_set():
+                    return False
+                recovered = self.recover_pending()
+                break
+            except Exception as exc:
+                failed = True
+                logger.warning(
+                    "Redis no disponible al arrancar (%s); se reintenta en %.0f s",
+                    exc,
+                    RETRY_DELAY_S,
+                )
+                if stop.is_set():
+                    return False
+                self.sleep(RETRY_DELAY_S)
+                if stop.is_set():
+                    return False
+        if failed:
+            logger.info("Redis disponible: consumiendo %s", self.stream)
         if recovered:
             logger.info("reprocesados %d eventos pendientes", recovered)
+        return True
+
+    def run(self, stop: threading.Event) -> None:
+        if not self._start(stop):
+            return
         retry = False
         while not stop.is_set():
             try:

@@ -4,7 +4,7 @@ Bitácora de auditoría de TINT (Prototipo 3, escenario 5: táctica *Audit*, pat
 
 ## Cómo funciona
 1. Un productor (identity-api) hace `XADD audit:events` sin esperar respuesta: si Redis falla, la acción sigue.
-2. `consumer.py` lee con `XREADGROUP` (grupo `audit-workers`), valida el contrato (`event.py`, lista blanca de campos) y guarda el lote en una transacción; luego `XACK`. Si PostgreSQL cae, el lote queda pendiente y se reintenta.
+2. `consumer.py` lee con `XREADGROUP` (grupo `audit-workers`), valida el contrato (`event.py`, lista blanca de campos) y guarda el lote en una transacción; luego `XACK`. Si PostgreSQL cae, el lote queda pendiente y se reintenta. Si Redis no responde al arrancar (p. ej. tras reiniciar el host, cuando Docker levanta los contenedores sin respetar `depends_on`), espera y reintenta cada 5 s en vez de terminar. Si el hilo del consumidor muere por algo inesperado, el proceso sale con 1 y `restart: unless-stopped` lo levanta.
 3. `db.py` toma un advisory lock, lee el último hash y encadena cada fila nueva: `hash = sha256(prev_hash + "\n" + fila canónica)` (`chain.py`). Un `event_id` repetido se salta.
 4. Un trigger rechaza `UPDATE`, `DELETE` y `TRUNCATE` (`migrations/001_init.sql`). Si alguien lo desactiva y edita, `verify` encuentra la fila.
 

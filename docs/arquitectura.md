@@ -382,6 +382,8 @@ Son los únicos puntos en los que un PR puede necesitar coordinar dos dominios (
 
 ## 7. Vista de despliegue
 
+Subsecciones: [7.1 Entorno local](#71-entorno-local-el-único-que-existe-hoy) · [7.2 Producción](#72-producción) · [7.3 Pipeline de CI y CD](#73-pipeline-de-ci-y-cd) · [7.4 Secretos](#74-gestión-de-secretos-y-variables-de-entorno-ops-05-adr-0022) · [7.5 Ejecución del prototipo](#75-instrucciones-de-ejecución-del-prototipo-ops-06-adr-0023) · [7.6 Segmentación de red](#76-segmentación-de-red-prototipo-3-escenario-3-adr-0027) · [7.7 Vista objetivo del Prototipo 4](#vista-de-despliegue-objetivo-p4).
+
 ### 7.1 Entorno local (el único que existe hoy)
 
 ```mermaid
@@ -573,6 +575,128 @@ Cada capa tiene su red de Compose y cada servicio entra solo en las que necesita
 | `media` | Medios | MinIO y gateway (URLs firmadas) |
 
 `web`, `gateway` y el emulador no pertenecen a `data`; `media-worker` y `audit-log` solo a `data`. coturn usa la red del host. En desarrollo las bases publican en `127.0.0.1`; en producción no publican nada (stream-core y whip-ingest conservan su UDP de medios; MinIO ya no publica 9000, ADR 0031). whip-ingest solo pertenece a `app` (ADR 0039). Las reglas las comprueba `gateway/tests/test_network_segmentation.py`.
+
+<a id="vista-de-despliegue-objetivo-p4"></a>
+
+### 7.7 Vista de despliegue objetivo del Prototipo 4 (confiabilidad)
+
+Los escenarios de confiabilidad del Prototipo 4 añaden redundancia y descubrimiento de servicios sobre la topología de [§7.1](#71-entorno-local-el-único-que-existe-hoy). Esta subsección dibuja la **vista objetivo**: cómo queda el despliegue cuando todos esos escenarios estén fusionados. Cada componente nuevo lleva su estado de fusión, porque los entregan tareas distintas que aún no están todas en `develop` (ver la [tabla de estado](#estado-de-fusión-de-los-componentes-del-p4)). La única pieza ya aceptada es la de réplicas de identity-api ([ADR 0032](adr/0032-resiliencia-replicas-y-salud.md)); el resto está **pendiente de fusión** y se marca como tal.
+
+> Ancla estable para enlazar esta vista: `arquitectura.md#vista-de-despliegue-objetivo-p4`.
+
+Cambios respecto de [§7.1](#71-entorno-local-el-único-que-existe-hoy):
+
+| Escenario / tarea | Táctica de disponibilidad | Componentes nuevos | Red | Estado |
+| :--- | :--- | :--- | :--- | :--- |
+| Réplicas de identity-api (ADR 0032) | Redundancia activa + reintento + salida de rotación | `identity-api` ×N (sin estado), `identity-migrate` (one-shot) | `app`, `data` (migraciones) | ✅ Aceptada en `develop` |
+| Réplicas de sync-core (R1) | Redundancia activa (Pub/Sub + CAS entre réplicas, ya soportado) | `sync-core` ×N tras balanceo del gateway | `app` | 🟡 Pendiente de fusión |
+| Standby de PostgreSQL (R-datos) | Redundancia pasiva (hot spare, replicación por streaming) | `postgres-standby` (réplica de solo lectura) | `data` (interna) | 🟡 Pendiente de fusión |
+| Sentinel de Redis (R-datos) | Detección de fallo + conmutación del primario | `redis-sentinel` ×3 (quórum) sobre `redis` primario + réplica | `data` (interna) | 🟡 Pendiente de fusión |
+| Service discovery con Consul (R2, ADR 0036) | Registro de servicios + chequeo de salud + descubrimiento del lado del servidor | `consul`, `consul-init` (one-shot), `registrar` | `app` | 🟡 Pendiente de fusión (rama `feat/infra-service-discovery-consul`, ADR 0036 en Propuesta) |
+
+> Nota de coordinación: el detalle interno de los almacenes de datos redundantes (topología de replicación de PostgreSQL y el conjunto Redis + Sentinel) se documenta en su propio diagrama de servicios de datos, en la tarea que entrega esos componentes. Esta vista los muestra como nodos de despliegue dentro de la red `data` interna y no fija su mecánica interna; cuando esa tarea se fusione, ambos diagramas deben quedar consistentes ([§5](#5-contratos-compartidos-entre-dominios)).
+
+#### 7.7.1 Diagrama de despliegue objetivo
+
+El diagrama reutiliza la notación de [§7.1](#71-entorno-local-el-único-que-existe-hoy) (nodos, artefactos y vías de comunicación) y marca con `(pendiente)` cada artefacto que aún no está en `develop`.
+
+```mermaid
+flowchart TB
+    subgraph ClientDevice ["«device» Máquina del cliente"]
+        Browser["«execution environment» Navegador<br/>SPA (apps/web)"]
+    end
+
+    subgraph ExtCloud ["«environment» Servicios externos"]
+        FirebaseAuth["Firebase Auth / Google Identity"]
+        LetsEncrypt["Let's Encrypt ACME CA"]
+    end
+
+    subgraph ServerNode ["«node» Docker Host"]
+        subgraph DockerRuntime ["«execution environment» Docker Engine & Compose"]
+
+            subgraph EdgeNet ["Red edge — borde público"]
+                ReverseProxy["«artifact» tint-reverse-proxy<br/>(nginx 1.27.5)<br/>Ports: 80/443"]
+                Gateway["«artifact» tint-gateway<br/>(Caddy + plugin consul)<br/>descubre por Consul (ADR 0036)"]
+                Coturn["«artifact» tint-coturn<br/>(STUN/TURN)<br/>red del host"]
+            end
+
+            subgraph AppNet ["Red app — servicios"]
+                IdentityAPI["«artifact» tint-identity-api ×N<br/>(Node 22, sin estado, ADR 0032)"]
+                SyncCore["«artifact» tint-sync-core ×N<br/>(Go) (pendiente: balanceo)"]
+                SocialCore["«artifact» tint-social-core (Go)"]
+                VoiceCore["«artifact» tint-voice-core (C++, 1 réplica)"]
+                StreamCore["«artifact» tint-stream-core (C++)"]
+                Analytics["«artifact» tint-analytics (Python)"]
+                MediaWorker["«artifact» tint-media-worker (Python)"]
+                WebSPA["«artifact» tint-web (Nginx estático)"]
+                Consul["«artifact» tint-consul<br/>(registro de servicios) (pendiente)"]
+                Registrar["«artifact» tint-registrar<br/>(registro de terceros) (pendiente)"]
+            end
+
+            subgraph DataNet ["Red data — interna en producción (internal: true)"]
+                PostgreSQL[("«artifact» tint-postgres<br/>PostgreSQL 16 (primario)")]
+                PostgreSQLStandby[("«artifact» tint-postgres-standby<br/>hot spare, solo lectura (pendiente)")]
+                Redis[("«artifact» tint-redis<br/>Redis 7 (primario + réplica) (pendiente)")]
+                RedisSentinel["«artifact» tint-redis-sentinel ×3<br/>(quórum, conmutación) (pendiente)"]
+                MinIO[("«artifact» tint-minio<br/>MinIO S3")]
+                MongoDB[("«artifact» tint-mongodb<br/>MongoDB 8.0")]
+                IdentityMigrate["«artifact» tint-identity-migrate<br/>(one-shot, migraciones)"]
+            end
+        end
+    end
+
+    %% Vías de comunicación públicas
+    Browser ==>|"WAN / TLS (80, 443)"| ReverseProxy
+    Browser ==>|"WebRTC / STUN-TURN (3478)"| Coturn
+    Browser -.->|"redirección de login"| FirebaseAuth
+    ReverseProxy ==>|"ACME"| LetsEncrypt
+    ReverseProxy ==>|"HTTP :8080"| Gateway
+
+    %% Enrutado y descubrimiento
+    Gateway ==>|"enruta (instancias sanas)"| IdentityAPI
+    Gateway ==>|"enruta"| SyncCore
+    Gateway ==>|"enruta"| WebSPA
+    Gateway -.->|"consultas bloqueantes (ADR 0036)"| Consul
+    Registrar -.->|"registra y da de baja"| Consul
+    Consul -.->|"chequeo /healthz cada 1 s"| IdentityAPI
+    Consul -.->|"chequeo /healthz cada 1 s"| SyncCore
+
+    %% Datos y redundancia
+    IdentityAPI -->|"SQL (lectura/escritura)"| PostgreSQL
+    PostgreSQL -.->|"replicación por streaming"| PostgreSQLStandby
+    IdentityAPI -->|"estado efímero / revocación"| Redis
+    RedisSentinel -.->|"vigila y promueve el primario"| Redis
+    IdentityMigrate -.->|"migra una sola vez"| PostgreSQL
+    IdentityAPI --- MinIO
+    SocialCore --- MongoDB
+```
+
+**Leyenda:** misma que [§7.1](#71-entorno-local-el-único-que-existe-hoy). `(pendiente)` marca el artefacto o la arista que aún no está fusionada en `develop`. Las bases de datos y sus componentes de redundancia (`postgres-standby`, `redis-sentinel`) quedan en la red **`data`**, que en producción es `internal: true` (ADR 0027): ningún componente nuevo de datos se expone al borde.
+
+#### 7.7.2 Elementos, redes y patrones de despliegue
+
+- **Réplicas sin estado (ADR 0032).** `identity-api` escala con `IDENTITY_API_REPLICAS`; las migraciones corren una sola vez en `identity-migrate` (red `data`) y las réplicas esperan a que termine. `sync-core` admite N réplicas porque el estado de sala vive en Redis (Pub/Sub + CAS Lua + presencia), así que la vista objetivo lo dibuja balanceado por el gateway; el balanceo de `sync-core` está **pendiente de fusión**. `voice-core` sigue en **una** réplica (membresía en memoria, [dominio-voz §9](dominio-voz.md#9-limitaciones-conocidas)).
+- **Standby de PostgreSQL (hot spare).** Réplica de solo lectura por replicación de streaming del primario, en la red `data` interna. Es redundancia **pasiva**: no recibe tráfico hasta promoverse. El detalle de promoción y de la cadena de replicación lo fija su propia tarea de datos; aquí es un nodo de despliegue. **Pendiente de fusión.**
+- **Sentinel de Redis.** Tres Sentinels (quórum) vigilan el primario de Redis y su réplica, y promueven la réplica si el primario cae. Van en la red `data` interna. El modelo de datos de Redis por servicio no cambia ([§6](#6-almacenes-de-datos)); solo se añade la capa de alta disponibilidad. **Pendiente de fusión.**
+- **Consul (service discovery, ADR 0036).** `consul` (registro), `registrar` (registro de terceros desde el DNS de Docker) y `consul-init` (one-shot de ACL) van en la red `app`, no en `data`: el gateway debe alcanzar el registro y el gateway no entra a `data` (ADR 0027). El gateway enruta solo a instancias sanas con consultas bloqueantes; si Consul cae, vuelve al DNS de Docker (respaldo blando). **Pendiente de fusión** (rama `feat/infra-service-discovery-consul`).
+- **Redes por capa (ADR 0027).** Se conserva la segmentación de [§7.6](#76-segmentación-de-red-prototipo-3-escenario-3-adr-0027): `edge` (borde), `app` (servicios y descubrimiento), `data` (almacenes y su redundancia, `internal: true` en producción) y `media`. **Todo componente nuevo de datos (standby, Sentinel) entra en `data`; Consul y el registrador entran en `app`.** Cada servicio nuevo declara sus `networks:`.
+- **Patrones de despliegue aplicados.** Redundancia activa (réplicas sin estado) con balanceo y reintento en el gateway; redundancia pasiva (hot standby de PostgreSQL); detección de fallo y conmutación (Sentinel); Service Registry + Third-Party Registration + Server-Side Discovery + Health Check API (Consul y el registrador); un contenedor por servicio; jobs one-shot de validación, inicialización y migración; persistencia con volúmenes Docker; healthchecks de liveness; entrada única HTTPS por el borde.
+
+<a id="estado-de-fusión-de-los-componentes-del-p4"></a>
+
+#### 7.7.3 Estado de fusión de los componentes del P4
+
+Mientras las tareas no estén fusionadas en `develop`, la vista objetivo describe el destino, no el estado actual. Esta tabla es la fuente de verdad de qué pieza existe ya:
+
+| Componente | Entrega | ADR | Estado en `develop` |
+| :--- | :--- | :--- | :--- |
+| Réplicas de `identity-api` + `identity-migrate` | Resiliencia (ADR 0032) | [0032](adr/0032-resiliencia-replicas-y-salud.md) | ✅ Fusionado |
+| Balanceo de réplicas de `sync-core` | R1 (réplicas) | — (por abrir) | 🟡 Pendiente de fusión |
+| `postgres-standby` (hot spare) | Redundancia de datos | — (por abrir) | 🟡 Pendiente de fusión |
+| `redis-sentinel` + réplica de Redis | Redundancia de datos | — (por abrir) | 🟡 Pendiente de fusión |
+| `consul` + `registrar` + `consul-init` | R2 (service discovery) | [0036](adr/0036-service-discovery-con-consul.md) | 🟡 Pendiente de fusión (rama `feat/infra-service-discovery-consul`, ADR en Propuesta) |
+
+Al fusionar cada tarea, su autor retira la marca `(pendiente)` de esta vista y confirma que el nodo quedó en la red correcta (`data` para standby y Sentinel; `app` para Consul y el registrador).
 
 ## 8. Puertos locales
 
