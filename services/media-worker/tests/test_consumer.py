@@ -6,7 +6,13 @@ import pytest
 from fakes import FakeRedis
 from redis.exceptions import ResponseError
 
-from media_worker.consumer import CONSUMER_GROUP, STREAM_KEY, StreamConsumer, parse_video_id
+from media_worker.consumer import (
+    CONSUMER_GROUP,
+    DEFAULT_COUNT,
+    STREAM_KEY,
+    StreamConsumer,
+    parse_video_id,
+)
 
 
 def make_consumer(redis, handler=None, **kwargs):
@@ -57,7 +63,7 @@ def test_poll_handles_and_acks_each_message():
     redis = FakeRedis()
     ids = [redis.xadd(STREAM_KEY, {"video_id": v}) for v in ("a", "b")]
     handler = Mock()
-    assert make_consumer(redis, handler).poll() == 2
+    assert make_consumer(redis, handler, count=10).poll() == 2
     assert [call.args[0] for call in handler.call_args_list] == ["a", "b"]
     assert redis.acks == ids
     assert redis.pending == {}
@@ -332,7 +338,7 @@ def test_claim_stale_takes_over_jobs_left_by_a_dead_worker():
     assert make_consumer(redis, handler, claim_idle_ms=600_000).claim_stale() == 1
     handler.assert_called_once_with("a")
     assert redis.acks == [message_id]
-    assert redis.autoclaim_calls == [("w1", 600_000, 10)]
+    assert redis.autoclaim_calls == [("w1", 600_000, 1)]
 
 
 def test_claim_stale_leaves_recent_jobs_to_their_worker():
@@ -406,3 +412,66 @@ def test_claim_stale_follows_the_cursor_until_the_scan_is_complete():
     assert [call.args[0] for call in handler.call_args_list] == ["a", "b"]
     starts = [call.kwargs["start_id"] for call in redis.xautoclaim.call_args_list]
     assert starts == ["0-0", "5-0"]
+
+
+def test_each_read_takes_one_event_by_default():
+    # Competing Consumers: con COUNT > 1 el primer worker libre se lleva el lote entero y los
+    # demás quedan ociosos (banco P2: reparto 8/1/1 y ninguna mejora con 3 workers).
+    assert DEFAULT_COUNT == 1
+    assert make_consumer(FakeRedis()).count == 1
+
+
+def test_two_workers_share_a_burst_of_events():
+    redis = FakeRedis()
+    for video_id in ("a", "b", "c", "d"):
+        redis.xadd(STREAM_KEY, {"video_id": video_id})
+    first, second = Mock(), Mock()
+    w1 = StreamConsumer(redis, first, consumer="w1")
+    w2 = StreamConsumer(redis, second, consumer="w2")
+    for _ in range(2):
+        w1.poll()
+        w2.poll()
+    assert [c.args[0] for c in first.call_args_list] == ["a", "c"]
+    assert [c.args[0] for c in second.call_args_list] == ["b", "d"]
+    assert redis.pending == {}
+
+
+def _register(redis, name, idle_ms, pending=0):
+    redis.consumers[name] = idle_ms
+    for i in range(pending):
+        redis.pending[(STREAM_KEY, f"{name}-{i}")] = (name, {"video_id": "x"})
+
+
+def test_prune_removes_idle_consumers_without_pending():
+    redis = FakeRedis()
+    _register(redis, "old-container", idle_ms=2 * 60 * 60 * 1000)
+    _register(redis, "busy", idle_ms=2 * 60 * 60 * 1000, pending=1)
+    _register(redis, "recent", idle_ms=1_000)
+    _register(redis, "w1", idle_ms=2 * 60 * 60 * 1000)
+    assert make_consumer(redis, claim_idle_ms=600_000).prune_consumers() == 1
+    # Nunca se borra uno con pendientes (se perderían), ni uno reciente, ni el propio.
+    assert redis.deleted_consumers == ["old-container"]
+    assert set(redis.consumers) == {"busy", "recent", "w1"}
+
+
+def test_prune_errors_are_logged_and_do_not_stop_the_worker(caplog):
+    redis = Mock()
+    redis.xinfo_consumers.side_effect = ResponseError("NOGROUP")
+    with caplog.at_level(logging.WARNING, logger="media_worker.consumer"):
+        assert make_consumer(redis).prune_consumers() == 0
+    assert "no se pudieron limpiar los consumidores" in caplog.text
+
+
+def test_run_prunes_stale_consumers_at_startup(caplog):
+    redis = FakeRedis()
+    stop = threading.Event()
+    _register(redis, "old-container", idle_ms=10**9)
+    stop.set()
+    consumer = make_consumer(redis)
+    consumer.ensure_group()
+    stop.clear()
+    redis.xadd(STREAM_KEY, {"video_id": "a"})
+    with caplog.at_level(logging.INFO, logger="media_worker.consumer"):
+        StreamConsumer(redis, lambda _v: stop.set(), consumer="w1").run(stop)
+    assert redis.deleted_consumers == ["old-container"]
+    assert "eliminados 1 consumidores sin pendientes" in caplog.text

@@ -69,10 +69,11 @@ PROBE_PATH = "/api/v1/healthz"
 # Redis, MinIO, minio-init, identity-migrate, identity-api, Consul y consul-init).
 UP_SERVICES = ("registrar", "gateway", "reverse-proxy")
 # Servicios del stack reducido con container_name fijo: chocarían con los de `make up`.
-NAMED = ("env-check", "reverse-proxy", "gateway", "postgres", "redis", "minio", "minio-init",
-         "consul", "consul-init", "registrar")
-# Almacenes que publican puertos fijos en el host: en el stack aislado no publican nada.
-PUBLISHED_STORES = ("postgres", "redis", "minio")
+NAMED = ("env-check", "reverse-proxy", "gateway", "postgres", "pg-sentinel", "pg-router", "redis",
+         "minio", "minio-init", "consul", "consul-init", "registrar")
+# Almacenes que publican puertos fijos en el host: en el stack aislado no publican nada. Con el Hot
+# Spare (ADR 0035) postgres depende de pg-sentinel y pg-router, y pg-router publica el 5432.
+PUBLISHED_STORES = ("postgres", "pg-router", "redis", "minio")
 PHASES = ("seguridad", "reparto", "alta", "kill", "stop", "pause", "consul", "registrador")
 CONSUL_OUTAGE_S = 40.0  # más que max_stale (30 s): se ven la lista conservada y el respaldo por DNS
 
@@ -223,7 +224,8 @@ def make_env(example: str, values: dict) -> str:
 def stack_values() -> dict:
     """Variables del stack aislado: secretos nuevos y puertos que no chocan con `make up`."""
     return {
-        **{key: secrets.token_hex(32) for key in ("JWT_SECRET", "TURN_SECRET", "INTERNAL_API_SECRET")},
+        **{key: secrets.token_hex(32) for key in ("JWT_SECRET", "TURN_SECRET", "INTERNAL_API_SECRET",
+                                                   "REPLICATION_PASSWORD")},
         **{key: str(uuid.uuid4()) for key in ("CONSUL_MANAGEMENT_TOKEN", "CONSUL_REGISTRAR_TOKEN",
                                                "CONSUL_GATEWAY_TOKEN")},
         "GATEWAY_HTTPS_PORT": str(HTTPS_PORT),

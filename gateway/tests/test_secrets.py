@@ -24,6 +24,7 @@ SECRET_ADRS = (
     ADR,
     ROOT / "docs" / "adr" / "0025-metadatos-del-chat-en-mongodb.md",
     ROOT / "docs" / "adr" / "0036-service-discovery-con-consul.md",
+    ROOT / "docs" / "adr" / "0035-hot-spare-de-postgresql.md",
 )
 CONSUL_TOKENS = ("CONSUL_MANAGEMENT_TOKEN", "CONSUL_REGISTRAR_TOKEN", "CONSUL_GATEWAY_TOKEN")
 
@@ -38,6 +39,7 @@ REQUIRED_SECRETS = (
     "MONGO_APP_PASSWORD",
     "CHAT_META_PEPPER",
     *CONSUL_TOKENS,
+    "REPLICATION_PASSWORD",
 )
 
 DOCKERFILES = [
@@ -53,6 +55,8 @@ DOCKERFILES = [
     ROOT / "gateway" / "Dockerfile",
     ROOT / "discovery" / "consul" / "Dockerfile",
     ROOT / "discovery" / "registrar" / "Dockerfile",
+    ROOT / "services" / "pg-sentinel" / "Dockerfile",
+    ROOT / "pg-router" / "Dockerfile",
 ]
 
 
@@ -109,6 +113,7 @@ class SecretsContractTests(unittest.TestCase):
             "MONGO_APP_PASSWORD",
             "CHAT_META_PEPPER",
             *CONSUL_TOKENS,
+            "REPLICATION_PASSWORD",
         ):
             pattern = rf"\$\{{{secret}:-[^}}]*\}}"
             matches = re.findall(pattern, raw_compose)

@@ -10,12 +10,11 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/redis/go-redis/v9"
-
 	"github.com/HanamDavid/tint-monorepo/services/sync-core/internal/auth"
 	"github.com/HanamDavid/tint-monorepo/services/sync-core/internal/bus"
 	"github.com/HanamDavid/tint-monorepo/services/sync-core/internal/config"
 	"github.com/HanamDavid/tint-monorepo/services/sync-core/internal/hub"
+	"github.com/HanamDavid/tint-monorepo/services/sync-core/internal/redisclient"
 	"github.com/HanamDavid/tint-monorepo/services/sync-core/internal/store"
 	"github.com/HanamDavid/tint-monorepo/services/sync-core/internal/telemetry"
 	"github.com/HanamDavid/tint-monorepo/services/sync-core/internal/ws"
@@ -35,11 +34,10 @@ func Run(ctx context.Context, lookup func(string) (string, bool)) error {
 	if err != nil {
 		return err
 	}
-	opts, err := redis.ParseURL(cfg.RedisURL)
+	rdb, err := redisclient.Build(cfg)
 	if err != nil {
-		return fmt.Errorf("REDIS_URL: %w", err)
+		return err
 	}
-	rdb := redis.NewClient(opts)
 	defer rdb.Close()
 	pingCtx, cancelPing := context.WithTimeout(ctx, startupTimeout)
 	defer cancelPing()

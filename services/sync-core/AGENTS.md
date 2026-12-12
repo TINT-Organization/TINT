@@ -178,7 +178,9 @@ Todos los mensajes son JSON con `event_id`, `type`, `room_id`, `position_ms`, `o
 | Variable | Por defecto | Descripción |
 | :--- | :--- | :--- |
 | `SYNC_CORE_ADDR` | `:8080` | Dirección de escucha HTTP. |
-| `REDIS_URL` | `redis://localhost:6379` | Redis de estado, Pub/Sub y streams. |
+| `REDIS_URL` | `redis://localhost:6379` | Redis de estado, Pub/Sub y streams. En modo Sentinel resuelve credenciales y base de datos; la dirección del primario la dan los Sentinels. |
+| `REDIS_SENTINEL_ADDRS` | vacía | Lista de Sentinels `host:puerto` separados por coma (R3, patrón Cluster). Si tiene valor, el cliente descubre el primario por los Sentinels en lugar de conectarse a `REDIS_URL`. En este modo el cliente afina la conmutación (DialTimeout 500 ms, MaxRetries 3, backoff 20–200 ms) para acortar el hueco tras la promoción de Sentinel sin afectar la operación normal ([ADR 0037](../../docs/adr/0037-alta-disponibilidad-de-redis-con-sentinel.md)). Vacía = una sola instancia (timeouts por defecto de go-redis). |
+| `REDIS_MASTER_NAME` | `mymaster` | Nombre del primario vigilado por los Sentinels; debe coincidir con la configuración de los Sentinels. Obligatorio en modo Sentinel. |
 | `JWT_SECRET` | — (**obligatoria**) | Secreto HS256; debe ser el mismo de identity-api. El servicio no arranca (sale con código ≠ 0 y registra el motivo, nunca el valor) si, recortado, está vacío, mide menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas). |
 | `JWT_ISSUER` | `tint-identity` | `iss` esperado. |
 | `JWT_AUDIENCE` | `tint:sync` | Audiencia propia de sync-core (ADR 0030); nunca `tint:room` por defecto. Definida pero vacía, el servicio no arranca. |
