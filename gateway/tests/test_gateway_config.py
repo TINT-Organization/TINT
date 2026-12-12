@@ -37,7 +37,8 @@ class GatewayConfigTests(unittest.TestCase):
         self.assertIn("copy_headers X-User-Id X-User-Sub X-User-Role X-User-Room-Id X-User-Nick", caddyfile)
         self.assertIn("import service_timeout", caddyfile)
         self.assertIn("reverse_proxy @identity {\n        import identity_upstream", caddyfile)
-        self.assertIn("reverse_proxy @sync {$SYNC_CORE_UPSTREAM:sync-core:8080}", caddyfile)
+        # sync-core con réplicas (ADR 0033): la ruta /ws/sync usa el upstream balanceado, igual que identity.
+        self.assertIn("reverse_proxy @sync {\n        import sync_upstream", caddyfile)
         self.assertIn("reverse_proxy @social {$SOCIAL_CORE_UPSTREAM:social-core:8082}", caddyfile)
         self.assertIn("reverse_proxy @analytics {$ANALYTICS_UPSTREAM:analytics:8084}", caddyfile)
         self.assertIn("@voice path /ws/voice /ws/voice/*", caddyfile)

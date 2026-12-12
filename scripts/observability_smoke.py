@@ -55,7 +55,8 @@ HEALTHZ_PROBES: dict[str, dict[str, str | list[str]]] = {
         "service": "identity-api",
     },
     "sync-core": {
-        "container": "tint-sync-core",
+        # Con réplicas (ADR 0033) no hay container_name: se toma la primera réplica de Compose.
+        "container": "",
         "cmd": ["wget", "-qO-", "http://localhost:8080/healthz"],
         "service": "sync-core",
     },
