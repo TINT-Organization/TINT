@@ -7,6 +7,7 @@ import hmac
 import json
 import struct
 import sys
+import time
 import unittest
 
 ROOT = Path(__file__).parents[2]
@@ -403,3 +404,51 @@ class LocalEnvTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SamplerTests(unittest.TestCase):
+    """`docker stats` del banco: al salir del bloque no puede quedar ningún proceso vivo.
+
+    En la ronda "después" del P4, el modo --local lanzaba `sh -c "docker stats …"` y al terminar
+    solo mataba el `sh`: quedaron 18 `docker stats` huérfanos escribiendo en sus CSV."""
+
+    class _Ctx:
+        local, host = True, "servidor"
+
+    def test_local_runs_docker_stats_directly_without_a_shell(self):
+        argv = run.sampler_argv(self._Ctx())
+
+        self.assertEqual(argv[:2], ["docker", "stats"])
+        self.assertEqual(argv[2:], ["--format", "{{.Name}},{{.CPUPerc}},{{.MemUsage}}"])
+
+    def test_remote_quotes_the_format_for_the_remote_shell(self):
+        ctx = self._Ctx()
+        ctx.local = False
+
+        argv = run.sampler_argv(ctx)
+
+        self.assertEqual(argv[:4], ["ssh", "-o", "BatchMode=yes", "servidor"])
+        self.assertEqual(argv[4], 'docker stats --format "{{.Name}},{{.CPUPerc}},{{.MemUsage}}"')
+
+    def test_exit_stops_the_whole_process_group(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        # Un shell con un hijo que no termina solo: el caso de la fuga.
+        child = ["sh", "-c", "sleep 300; true"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(run, "sampler_argv", return_value=child), \
+                mock.patch.object(run.time, "sleep"):
+            with run.Sampler(self._Ctx(), Path(tmp) / "stats.csv") as sampler:
+                pgid = os.getpgid(sampler.proc.pid)
+                self.assertEqual(pgid, sampler.proc.pid, "el muestreo va en su propio grupo de procesos")
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        with self.assertRaises(ProcessLookupError, msg="quedó un proceso del muestreo vivo"):
+            os.killpg(pgid, 0)
