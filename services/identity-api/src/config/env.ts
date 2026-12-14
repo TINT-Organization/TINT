@@ -55,6 +55,11 @@ const envSchema = z.object({
   SERVICE_TICKET_TTL_SECONDS: z.coerce.number().int().positive().max(MAX_TICKET_TTL_SECONDS).default(600),
   DATABASE_URL: z.string().default('postgres://tint:tint@localhost:5432/tint'),
   REDIS_URL: z.string().default('redis://localhost:6379'),
+  // Lista de Sentinels host:puerto separados por coma (R3, patrón Cluster). Con valor,
+  // el cliente descubre el primario por los Sentinels; vacía = una sola instancia.
+  REDIS_SENTINEL_ADDRS: z.preprocess((v) => (v === '' ? undefined : v), z.string().optional()),
+  // Nombre del primario vigilado por los Sentinels; obligatorio en modo Sentinel.
+  REDIS_MASTER_NAME: z.string().trim().default('mymaster'),
   // MinIO / S3: firmado de URLs GET para reproducir el vídeo de la sala.
   MINIO_ENDPOINT: z.string().url().default('http://localhost:9000'),
   // Host que ve el navegador (la firma SigV4 incluye el host). Por defecto = MINIO_ENDPOINT.
@@ -67,6 +72,19 @@ const envSchema = z.object({
   // Subida directa navegador → MinIO con URL PUT firmada.
   UPLOAD_URL_TTL_SECONDS: z.coerce.number().int().positive().default(900),
   MAX_UPLOAD_BYTES: z.coerce.number().int().positive().default(2 * 1024 * 1024 * 1024),
+  // Cortacircuitos de las dependencias (ADR 0038): fallos seguidos que lo abren, cuánto queda
+  // abierto y tiempo máximo de cada llamada a Redis, a MinIO y a los demás servicios.
+  CIRCUIT_FAILURE_THRESHOLD: z.coerce.number().int().positive().default(5),
+  CIRCUIT_OPEN_MS: z.coerce.number().int().positive().default(5000),
+  REDIS_CALL_TIMEOUT_MS: z.coerce.number().int().positive().default(1000),
+  MINIO_CALL_TIMEOUT_MS: z.coerce.number().int().positive().default(3000),
+  SERVICE_CALL_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
+  // Cierre ordenado ante SIGTERM (ADR 0038). DRAIN_DELAY: cuánto sigue aceptando conexiones con
+  // /healthz en 503 antes de cerrar el puerto; solo sirve si un registro con chequeo de salud (R2)
+  // la saca de rotación. Con el DNS de Docker, 0: Caddy reintenta en otra réplica el error de
+  // conexión. DRAIN_DELAY + TIMEOUT debe ser menor que stop_grace_period de Compose.
+  SHUTDOWN_DRAIN_DELAY_MS: z.coerce.number().int().nonnegative().default(0),
+  SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(8000),
   FIREBASE_PROJECT_ID: z.string().min(1, 'FIREBASE_PROJECT_ID es obligatorio'),
   // Solo desarrollo (ADR 0024): con valor, se aceptan los ID tokens sin firma (`alg: none`)
   // del Firebase Auth Emulator. Vacío = desactivado.
@@ -83,6 +101,13 @@ export const DEMO_PROJECT_PREFIX = 'demo-';
 export function parseEnv(source: Record<string, string | undefined>) {
   return envSchema
     .superRefine((value, ctx) => {
+      if (value.REDIS_SENTINEL_ADDRS && value.REDIS_MASTER_NAME === '') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['REDIS_MASTER_NAME'],
+          message: 'REDIS_MASTER_NAME es obligatorio en modo Sentinel (REDIS_SENTINEL_ADDRS definido)',
+        });
+      }
       if (!value.FIREBASE_AUTH_EMULATOR_HOST) return;
       if (value.NODE_ENV === 'production') {
         ctx.addIssue({

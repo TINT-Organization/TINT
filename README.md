@@ -42,6 +42,8 @@
 | [`services/media-worker`](services/media-worker) | Inspección de vídeo & Ambilight | Python 3.11, FFmpeg/ffprobe, MinIO | — (worker) |
 | [`services/analytics`](services/analytics) | Telemetría & KPIs diferidos | Python, Redis Streams (`XREADGROUP`), SQL | — (worker) |
 | [`services/voice-core`](services/voice-core) | Canal de voz: salas, membresía y señalización WebRTC P2P | C++23, Boost.Beast, hiredis, coturn (STUN/TURN) | 8085 |
+| [`services/pg-sentinel`](services/pg-sentinel) | Hot Spare de PostgreSQL: promueve el standby y aísla al primario viejo ([ADR 0035](docs/adr/0035-hot-spare-de-postgresql.md)) | Python 3.11, psycopg | — (interno) |
+| [`pg-router`](pg-router) | Única dirección de la base (`pg-router:5432`): solo pasa tráfico al primario | HAProxy 3.2 (TCP) | 5432 (`127.0.0.1`) |
 
 ```text
 tint-monorepo/
@@ -53,10 +55,13 @@ tint-monorepo/
 │   ├── social-core/        # Chat, reacciones y trivias (Go)
 │   ├── media-worker/       # ffprobe + Ambilight (Python + FFmpeg)
 │   ├── analytics/          # Analítica & insights (Python + SQL)
+│   ├── pg-sentinel/        # Centinela del Hot Spare de PostgreSQL (Python)
 │   └── voice-core/         # Canal de voz: señalización WebRTC P2P (C++)
+├── postgres/               # Arranque y pg_hba de los dos nodos de PostgreSQL (ADR 0035)
+├── pg-router/              # HAProxy delante de los nodos de PostgreSQL (ADR 0035)
 ├── docs/                   # Documentación de features (diagramas Mermaid)
 ├── scripts/                # Utilidades de CI (gate de cobertura Go)
-├── docker-compose.yml      # PostgreSQL, Redis, MinIO, social-core y sync-core
+├── docker-compose.yml      # PostgreSQL (primario + Hot Spare), Redis, MinIO, social-core y sync-core
 ├── Makefile
 └── AGENTS.md               # Guía raíz → cada dominio tiene su propio AGENTS.md
 ```
@@ -96,7 +101,7 @@ C4Container
         Container(social, "social-core", "Go", "Canal Social /ws/social: chat con historial.")
         Container(worker, "media-worker", "Python + FFmpeg", "Consume media:uploads; ffprobe y ambilight.json.")
         Container(analytics, "analytics", "Python", "Consume analytics:events; KPIs sin PII.")
-        ContainerDb(pg, "PostgreSQL", "16", "users, rooms, invitations, guest_sessions, videos")
+        ContainerDb(pg, "PostgreSQL", "16 · primario + Hot Spare síncrono tras pg-router", "users, rooms, invitations, guest_sessions, videos")
         ContainerDb(redis, "Redis", "7", "Estado de salas, Pub/Sub, presencia, revocación y Streams")
         ContainerDb(minio, "MinIO", "S3", "Bucket tint-media: vídeos y ambilight.json")
     }
@@ -384,7 +389,7 @@ Una vez finalizado el arranque (típicamente 2–4 minutos):
   ```bash
   docker compose ps
   ```
-  *Todos los servicios (`tint-gateway`, `tint-web`, `tint-identity-api`, `tint-sync-core`, `tint-social-core`, `tint-analytics`, `tint-media-worker`, `tint-voice-core`, `tint-stream-core`, `tint-coturn`, `tint-postgres`, `tint-redis`, `tint-mongodb`, `tint-minio`, `tint-consul`, `tint-registrar`, `tint-firebase-auth-emulator`) deben figurar en estado `Up` y `healthy`.*
+  *Todos los servicios (`tint-gateway`, `tint-web`, `tint-identity-api`, `tint-sync-core`, `tint-social-core`, `tint-analytics`, las 2 réplicas de `media-worker` (`tint-media-worker-1` y `-2`), `tint-voice-core`, `tint-stream-core`, `tint-coturn`, `tint-postgres`, `tint-redis`, `tint-mongodb`, `tint-minio`, `tint-consul`, `tint-registrar`, `tint-firebase-auth-emulator`) deben figurar en estado `Up` y `healthy`.*
 
 - **Sonda de salud HTTP (Liveness)**:
   ```bash
@@ -401,11 +406,18 @@ Una vez finalizado el arranque (típicamente 2–4 minutos):
     - [`/analitica`](https://localhost/analitica): Panel de KPIs y telemetría de salas.
   - **Login del host sin Firebase real**: en [`/login`](https://localhost/login), *Continuar con Google* abre el popup del **Firebase Auth Emulator** (`http://localhost:9099`, proyecto `demo-tint`): *Add new account* → *Auto-generate user information* → *Sign in*. Solo desarrollo: sus tokens no llevan firma y producción no lo arranca ([ADR 0024](docs/adr/0024-login-local-con-firebase-auth-emulator.md)).
 
-- **Registro de servicios** (ADR 0036): la UI de Consul en [`http://127.0.0.1:8500`](http://127.0.0.1:8500) (entra con `CONSUL_MANAGEMENT_TOKEN` de tu `.env`) muestra cada réplica y su chequeo de salud. `make e2e-discovery` (opcional, unos 10 min) mide en un stack aislado cuánto tarda una réplica nueva en recibir tráfico y una caída en salir.
+- **Registro de servicios** (ADR 0036): la UI de Consul ([`127.0.0.1:8500`](http://127.0.0.1:8500), con `CONSUL_MANAGEMENT_TOKEN`) muestra cada réplica y su salud. `make e2e-discovery` (opcional, ~10 min) mide altas y caídas en un stack aislado.
 
 - **Prueba de punta a punta con navegador real** (opcional, unos 6 min): `make e2e-system`. Abre Chromium por `https://localhost`, inicia sesión con el emulador y recorre dos flujos. En la watch party: subida de vídeo, invitada por link, reproducción sincronizada, chat, encuesta, trivia y KPIs. En la transmisión en vivo: pantalla del host, invitada viéndola, chat, encuesta, trivia, voz en escenario y fin del evento. Con `OUT=/ruta make e2e-system` guarda una captura de cada paso.
 
 - **Si ya tenías un `.env`** de una versión anterior: `make env-sync` no modifica valores existentes, salvo `JWT_SECRET`, `TURN_SECRET` e `INTERNAL_API_SECRET` si aún tienen el valor de ejemplo (`*change-in-prod*`): los reemplaza por secretos aleatorios, porque `env-check` y los servicios ya no arrancan con ellos (ADR 0030). También añade los tokens de Consul (`CONSUL_*_TOKEN`, ADR 0036). Añade `,localhost` a `SYNC_ALLOWED_ORIGINS`, `SOCIAL_ALLOWED_ORIGINS` y `VOICE_ALLOWED_ORIGINS`, y define `MINIO_CORS_ALLOW_ORIGIN=https://localhost,http://localhost:5173`. Si falta alguno, por `https://localhost` la voz se queda en "Reconectando…" o la subida de vídeos falla por CORS.
+
+- **Hot Spare de PostgreSQL** (R1, [ADR 0035](docs/adr/0035-hot-spare-de-postgresql.md)): dos nodos (`postgres` y `postgres-replica`, standby síncrono) tras `pg-router` (`127.0.0.1:5432`). Si cae el primario, `pg-sentinel` promueve el standby en ~4 s sin perder filas confirmadas.
+  ```bash
+  make smoke-replication            # proyecto aislado (RTO ≤ 10 s, RPO = 0)
+  make failover-db STIMULUS=lost    # lo mismo contra tu stack
+  make db-rejoin NODE=postgres      # reincorpora el nodo viejo como standby
+  ```
 
 ### 4. Apagado y reinicio
 ```bash
@@ -423,6 +435,7 @@ docker compose down -v && docker compose up -d
 | `Invalid Consul tokens in .env` | Un token de Consul vacío, que no es UUID o repetido en dos roles. | `make env-sync` añade los que falten; en producción, uno distinto por rol con `uuidgen`. |
 | `bind: address already in use` (`80`, `443`, `5432`, `6379`, `8500`, `27017`) | Conflicto con un servicio local (Apache, Nginx, PostgreSQL, Redis o MongoDB nativos). | Detener el servicio en conflicto o cambiar puertos en `.env` (ej. `GATEWAY_HTTP_PORT=8080`, `GATEWAY_HTTPS_PORT=8443`). |
 | Advertencia de certificado SSL no seguro en `https://localhost` | Caddy genera certificados TLS autofirmados locales para desarrollo. | En el navegador, pulsar **Avanzado** → **Continuar a localhost (no seguro)**, o acceder directamente vía `http://localhost:5173`. |
+| Los servicios esperan a `tint-pg-router` o fallan por solo lectura | No hay primario: los dos nodos caídos o queda solo un primario viejo aislado (*fenced*). | `docker compose logs pg-sentinel`; luego `make db-rejoin NODE=<nodo>` (ADR 0035). |
 | Docker daemon no responde o falla por memoria | Docker Desktop está detenido o tiene asignado < 4 GB de RAM. | Iniciar Docker Desktop y en *Settings* → *Resources* asignar al menos 4 GB de memoria y 2 CPUs. |
 | `tint-identity-api` reinicia con `FIREBASE_AUTH_EMULATOR_HOST no se permite…` o `env-check` pide `demo-*` | Emulador activo con `NODE_ENV=production` o un `FIREBASE_PROJECT_ID` real. | En local deja `FIREBASE_PROJECT_ID=demo-tint`; para Firebase real vacía `FIREBASE_AUTH_EMULATOR_HOST` y `VITE_FIREBASE_AUTH_EMULATOR_URL` y reconstruye la web. |
 | Advertencia sobre `coturn` en Windows o macOS | `coturn` utiliza `network_mode: host` diseñado para Linux. | En Docker Desktop opera sobre la VM local (`localhost:3478`). La señalización WebSocket y la interfaz web funcionan sin cambios. |

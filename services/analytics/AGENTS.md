@@ -77,7 +77,9 @@ El plano interno de coordinación expone `POST /internal/events/start/{room_id}`
 | `JWT_SECRET` | — (**obligatoria**) | El mismo de identity-api. No arranca si, recortado, está vacío, mide menos de 32 bytes o contiene `change-in-prod`, `change-me` o `changeme` (sin distinguir mayúsculas); el log dice el motivo, nunca el valor. |
 | `JWT_ISSUER` / `JWT_AUDIENCE` | `tint-identity` / `tint:analytics` | `JWT_AUDIENCE` es la audiencia propia del servicio (ADR 0030); Compose le da `tint:analytics`. Se recorta; definida pero vacía → no arranca. |
 | `JWT_LEGACY_AUDIENCE` | — (vacía) | Audiencia legada (`tint:room`) aceptada solo durante la transición del ADR 0030. Se recorta; vacía o solo espacios = desactivada (**falla cerrado**). |
-| `REDIS_URL` | `redis://localhost:6379` | |
+| `REDIS_URL` | `redis://localhost:6379` | En modo Sentinel, la dirección del primario la dan los Sentinels. |
+| `REDIS_SENTINEL_ADDRS` | — (vacía) | Lista de Sentinels `host:puerto` separados por coma (R3, patrón Cluster). Con valor, el cliente descubre el primario por los Sentinels; vacía = una sola instancia. Aplica al cliente del consumidor y al de la API. |
+| `REDIS_MASTER_NAME` | `mymaster` | Nombre del primario vigilado por los Sentinels. Obligatorio en modo Sentinel. |
 | `ANALYTICS_PORT` | `8084` | |
 | `ANALYTICS_ALLOWED_ORIGINS` | `http://localhost:5173` | Lista separada por comas, con esquema. |
 | `ANALYTICS_CONSUMER` | hostname | Nombre estable por réplica para recuperar sus pendientes. |

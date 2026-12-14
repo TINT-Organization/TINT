@@ -380,3 +380,51 @@ describe('centralTokenCheck · registra y audita los rechazos', () => {
     expect(auditDenied).not.toHaveBeenCalled();
   });
 });
+
+describe('centralTokenCheck · Redis no disponible (ADR 0038)', () => {
+  const ticket = () =>
+    jwt.sign({ sub: 'guest:1', role: 'participant', room_id: 'room-1', jti: 'jti-1' }, env.JWT_SECRET, {
+      algorithm: 'HS256',
+      issuer: env.JWT_ISSUER,
+      audience: env.JWT_AUDIENCE,
+      expiresIn: 600,
+    });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('falla cerrado con 503 y Retry-After, no con 401, y no audita', async () => {
+    const { isTokenRevoked } = await import('../src/modules/tokens/revocation.js');
+    const { CircuitOpenError } = await import('../src/resilience/circuitBreaker.js');
+    vi.mocked(isTokenRevoked).mockRejectedValueOnce(new CircuitOpenError('redis', 2_500));
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+    vi.mocked(auditDenied).mockClear();
+    const response = mockResponse();
+
+    await centralTokenCheck(requestWithToken(ticket()), response, vi.fn());
+
+    expect(response.status).toHaveBeenCalledWith(503);
+    expect(response.status).not.toHaveBeenCalledWith(204);
+    expect(response.set).toHaveBeenCalledWith('Retry-After', '3');
+    expect(auditDenied).not.toHaveBeenCalled();
+    // Circuito abierto: debug, no warn (una línea por petición inundaría el log).
+    expect(warn).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith(
+      'auth/check: no se pudo comprobar la revocación',
+      expect.objectContaining({ route: '/api/v1/rooms/room-1', error: 'redis: circuito abierto' }),
+    );
+  });
+
+  it('un error de Redis sin circuito abierto también es 503 (Retry-After 1)', async () => {
+    const { isTokenRevoked } = await import('../src/modules/tokens/revocation.js');
+    vi.mocked(isTokenRevoked).mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const response = mockResponse();
+
+    await centralTokenCheck(requestWithToken(ticket()), response, vi.fn());
+
+    expect(response.status).toHaveBeenCalledWith(503);
+    expect(response.set).toHaveBeenCalledWith('Retry-After', '1');
+    expect(warn).toHaveBeenCalledWith('auth/check: no se pudo comprobar la revocación', expect.objectContaining({ error: 'ECONNREFUSED' }));
+  });
+});

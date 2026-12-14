@@ -67,12 +67,22 @@ describe('users.repo', () => {
     ).resolves.toEqual(row);
   });
 
-  it('upsertByProvider es atómico: un solo INSERT ... ON CONFLICT (provider, provider_sub)', async () => {
+  it('upsertByProvider no escribe si el usuario ya existe con el mismo perfil', async () => {
+    // Cada petición autenticada pasa por aquí: sin cambios no hay escritura, así que el COMMIT no
+    // espera a la réplica síncrona (R1, ADR 0035) ni bloquea la fila del usuario.
+    whereMock.mockResolvedValueOnce([row]);
+    const result = await upsertByProvider({ providerSub: 'sub-1', email: 'a@b.c', displayName: 'AB' });
+    expect(result).toEqual(row);
+    expect(valuesMock).not.toHaveBeenCalled();
+    expect(onConflictMock).not.toHaveBeenCalled();
+  });
+
+  it('upsertByProvider crea con un solo INSERT ... ON CONFLICT (provider, provider_sub) si no existe', async () => {
+    whereMock.mockResolvedValueOnce([]);
     returningMock.mockResolvedValueOnce([row]);
     const result = await upsertByProvider({ providerSub: 'sub-1', email: 'a@b.c', displayName: 'AB' });
     expect(result).toEqual(row);
-    // Sin SELECT previo: dos primeros logins concurrentes no pueden duplicar al usuario.
-    expect(whereMock).not.toHaveBeenCalled();
+    // La escritura sigue siendo el upsert atómico: dos primeros logins concurrentes no duplican al usuario.
     expect(valuesMock).toHaveBeenCalledWith({
       provider: 'firebase',
       providerSub: 'sub-1',
@@ -84,11 +94,20 @@ describe('users.repo', () => {
     expect(cfg.target).toEqual([users.provider, users.providerSub]);
   });
 
-  it('upsertByProvider refresca email, nombre y avatar si el usuario ya existía', async () => {
+  it('upsertByProvider refresca email, nombre y avatar si el usuario ya existía con otro perfil', async () => {
+    whereMock.mockResolvedValueOnce([row]);
     returningMock.mockResolvedValueOnce([{ ...row, displayName: 'Nuevo' }]);
     await upsertByProvider({ providerSub: 'sub-1', email: 'n@b.c', displayName: 'Nuevo', avatarUrl: 'http://img' });
     const { set } = onConflictMock.mock.calls[0][0];
     expect(set).toMatchObject({ email: 'n@b.c', displayName: 'Nuevo', avatarUrl: 'http://img' });
     expect(set.updatedAt).toBeInstanceOf(Date);
+  });
+
+  it('upsertByProvider trata un campo ausente del token como null al comparar', async () => {
+    whereMock.mockResolvedValueOnce([{ ...row, avatarUrl: 'http://img' }]);
+    returningMock.mockResolvedValueOnce([row]);
+    await upsertByProvider({ providerSub: 'sub-1', email: 'a@b.c', displayName: 'AB' });
+    // El token ya no trae avatar: se escribe null, como hacía el upsert de siempre.
+    expect(onConflictMock.mock.calls[0][0].set).toMatchObject({ avatarUrl: null });
   });
 });

@@ -48,6 +48,29 @@
     lb_try_interval 250ms
     fail_duration 10s
     max_fails 3
+    # Sin 503 (ADR 0038): identity-api lo responde, con Retry-After, cuando falta una dependencia que
+    # comparten todas las réplicas (Redis, MinIO). Contarlo como falla las sacaba a todas de rotación
+    # y el cliente esperaba lb_try_duration por el 503 de Caddy. Una réplica que se apaga se detecta
+    # igual: rechaza la conexión.
+    unhealthy_status 500 502 504
+    transport http {
+        dial_timeout 5s
+        response_header_timeout 5s
+    }
+}
+
+# sync-core con réplicas (ADR 0033): mismo patrón que identity-api. Las réplicas sanas salen del
+# registro (ADR 0036; el registrador da de alta cada IP que el DNS de Docker devuelve para sync-core)
+# y Caddy reparte las conexiones /ws/sync por menor número de conexiones. Son conexiones WebSocket de
+# larga vida: least_conn reparte mejor que round-robin cuando unas duran más que otras.
+(sync_upstream) {
+    to {$SYNC_CORE_HOST:sync-core}:{$SYNC_CORE_PORT:8080}
+    import discovered sync-core
+    lb_policy least_conn
+    # Salud pasiva: la réplica que falla sale de rotación 10 s (Caddy no sondea upstreams dinámicos;
+    # la salud activa la da el healthcheck de Compose).
+    fail_duration 10s
+    max_fails 3
     unhealthy_status 5xx
     transport http {
         dial_timeout 5s
@@ -205,9 +228,8 @@ http://:8080 {
     }
 
     @sync path /ws/sync /ws/sync/*
-    reverse_proxy @sync {$SYNC_CORE_UPSTREAM:sync-core:8080} {
-        import discovered sync-core
-        import service_timeout
+    reverse_proxy @sync {
+        import sync_upstream
     }
 
     @social path /ws/social /ws/social/*

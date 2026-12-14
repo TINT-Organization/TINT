@@ -37,6 +37,10 @@ LONG_RUNNING = {
     "firebase-auth-emulator",
     "consul",
     "registrar",
+    # Hot Spare de PostgreSQL (ADR 0035).
+    "postgres-replica",
+    "pg-router",
+    "pg-sentinel",
 }
 
 # Servicios de aplicación que deben escribir logs JSON con nivel configurable.

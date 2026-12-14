@@ -31,6 +31,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -379,26 +380,49 @@ def k6(ctx: Ctx, script: str, out: Path, env: dict[str, str]) -> int:
     return result.returncode
 
 
+STATS_FORMAT = "{{.Name}},{{.CPUPerc}},{{.MemUsage}}"
+
+
+def sampler_argv(ctx: Ctx) -> list[str]:
+    """`docker stats` del servidor. En local va directo, sin shell: con `sh -c` el `terminate()` solo
+    mataba el shell y `docker stats` seguía vivo (18 huérfanos en la ronda "después" del P4)."""
+    if ctx.local:
+        return ["docker", "stats", "--format", STATS_FORMAT]
+    return ["ssh", "-o", "BatchMode=yes", ctx.host, f'docker stats --format "{STATS_FORMAT}"']
+
+
 class Sampler:
-    """`docker stats` del servidor a un CSV mientras dura el bloque `with`."""
+    """`docker stats` del servidor a un CSV mientras dura el bloque `with`.
+
+    El proceso va en su propio grupo y al salir se detiene el grupo entero: no queda ningún hijo
+    escribiendo en el CSV ni cargando el daemon de Docker durante las fases siguientes."""
 
     def __init__(self, ctx: Ctx, path: Path):
         self.ctx, self.path = ctx, path
 
     def __enter__(self):
         self.file = self.path.open("w")
-        fmt = '"{{.Name}},{{.CPUPerc}},{{.MemUsage}}"'
-        remote = f"docker stats --format {fmt}"
-        argv = ["sh", "-c", remote] if self.ctx.local else ["ssh", "-o", "BatchMode=yes", self.ctx.host, remote]
-        self.proc = subprocess.Popen(argv, stdout=self.file, stderr=subprocess.DEVNULL)
+        self.proc = subprocess.Popen(sampler_argv(self.ctx), stdout=self.file, stderr=subprocess.DEVNULL,
+                                     start_new_session=True)
         time.sleep(3)
         return self
 
     def __exit__(self, *exc):
         time.sleep(2)
-        self.proc.terminate()
-        self.proc.wait(timeout=10)
+        self._signal(signal.SIGTERM)
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self._signal(signal.SIGKILL)
+            self.proc.wait(timeout=10)
+        self._signal(signal.SIGKILL)  # algún nieto que ignore SIGTERM
         self.file.close()
+
+    def _signal(self, sig: int) -> None:
+        try:
+            os.killpg(self.proc.pid, sig)
+        except ProcessLookupError:
+            pass
 
 
 def one(values: dict[str, float], *keys: str, default: float = 0.0) -> float:

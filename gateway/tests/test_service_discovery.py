@@ -108,7 +108,7 @@ class DiscoveredServicesTests(unittest.TestCase):
                     self.assertNotIn(STATIC_ROUTES[match.group(1)], discovered())
                     self.assertNotRegex(match.group(2), r"import discovered")
                 else:
-                    self.assertRegex(match.group(2), r"import (discovered|identity_upstream)")
+                    self.assertRegex(match.group(2), r"import (discovered|identity_upstream|sync_upstream)")
         self.assertNotRegex(CADDYFILE, r"\bdynamic (a|srv)\b", "el DNS de Docker ya no es la fuente de instancias")
 
 
@@ -128,9 +128,16 @@ class GatewayRegistryClientTests(unittest.TestCase):
 
     def test_r2_does_not_change_the_resilience_policy_of_t05(self):
         identity = CADDYFILE.split("(identity_upstream) {", 1)[1].split("\n}", 1)[0]
+        # unhealthy_status sin 503: ADR 0038 (R4), identity-api responde 503 por una dependencia compartida.
         for directive in ("lb_policy least_conn", "lb_try_duration 8s", "lb_try_interval 250ms", "fail_duration 10s",
-                          "max_fails 3", "unhealthy_status 5xx"):
+                          "max_fails 3", "unhealthy_status 500 502 504"):
             self.assertIn(directive, identity)
+
+    def test_sync_upstream_uses_the_registry_with_a_static_fallback(self):
+        # P1 (ADR 0033) reparte /ws/sync entre réplicas; con R2 las instancias salen del registro.
+        sync = CADDYFILE.split("(sync_upstream) {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("to {$SYNC_CORE_HOST:sync-core}:{$SYNC_CORE_PORT:8080}", sync)
+        self.assertIn("import discovered sync-core", sync)
 
     def test_plugin_is_compiled_into_the_gateway_image(self):
         dockerfile = read("gateway/Dockerfile")
